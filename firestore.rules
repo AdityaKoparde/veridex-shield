@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'preetamsk17@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.role in ['member', 'admin'] &&
+        (!('preferredLanguage' in data) || data.preferredLanguage in ['en', 'kn', 'hi', 'ta', 'te', 'mr', 'bn']) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMarker(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidScanRecord(data, scanId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'channel', 'inputPreview', 'verdict', 'riskScore',
+          'scamCategory', 'sha256', 'reasons', 'feedbackStatus', 'devicePlatform',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'channel', 'inputPreview', 'verdict', 'riskScore',
+          'scamCategory', 'sha256', 'reasons', 'feedbackStatus', 'groundTruth',
+          'adminNote', 'devicePlatform', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == scanId &&
+        isValidId(data.ownerId) &&
+        data.channel in ['Auto', 'SMS', 'Email', 'URL', 'Payment Request', 'Media / APK'] &&
+        data.inputPreview is string && data.inputPreview.size() >= 1 && data.inputPreview.size() <= 1200 &&
+        data.verdict in ['Safe', 'Suspicious', 'Potentially Fraudulent'] &&
+        data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100 &&
+        data.scamCategory is string && data.scamCategory.size() >= 1 && data.scamCategory.size() <= 80 &&
+        data.sha256 is string && data.sha256.size() == 64 &&
+        data.reasons is list && data.reasons.size() <= 12 &&
+        (data.reasons.size() == 0 || (data.reasons[0] is string && data.reasons[0].size() <= 200)) &&
+        data.feedbackStatus in ['unreviewed', 'correct', 'incorrect'] &&
+        (!('groundTruth' in data) || data.groundTruth in ['Safe', 'Suspicious', 'Potentially Fraudulent', '']) &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500)) &&
+        data.devicePlatform in ['web', 'android'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScamRadarEntry(data, entryId) {
+      return data.keys().hasAll([
+          'id', 'indicator', 'indicatorType', 'threatLevel', 'category',
+          'reportCount', 'reportedByUid', 'verified', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'indicator', 'indicatorType', 'threatLevel', 'category',
+          'reportCount', 'reportedByUid', 'verified', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == entryId &&
+        data.indicator is string && data.indicator.size() >= 3 && data.indicator.size() <= 300 &&
+        data.indicatorType in ['url', 'upi', 'phone', 'apk_hash'] &&
+        data.threatLevel in ['Safe', 'Suspicious', 'Potentially Fraudulent'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.reportCount is int && data.reportCount >= 1 && data.reportCount <= 1000000 &&
+        isValidId(data.reportedByUid) &&
+        data.verified is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncDevice(data, userId, deviceId) {
+      return data.keys().hasAll(['id', 'ownerId', 'platform', 'deviceName', 'appVersion', 'lastSyncAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'platform', 'deviceName', 'appVersion', 'lastSyncAt']) &&
+        isValidId(data.id) &&
+        data.id == deviceId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.platform in ['web', 'android'] &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+        data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 40 &&
+        data.lastSyncAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'member' || isAdmin());
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(deviceId) &&
+          isOwner(userId) &&
+          isValidSyncDevice(incoming(), userId, deviceId) &&
+          incoming().lastSyncAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(deviceId) &&
+          isOwner(userId) &&
+          isValidSyncDevice(incoming(), userId, deviceId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().lastSyncAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'appVersion', 'platform', 'lastSyncAt']);
+        allow delete: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidAdminMarker(incoming(), userId) && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /scans/{scanId} {
+      allow get: if isValidId(scanId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(scanId) &&
+        isVerified() &&
+        isValidScanRecord(incoming(), scanId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().feedbackStatus == 'unreviewed' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(scanId) &&
+        isVerified() &&
+        isValidScanRecord(incoming(), scanId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['feedbackStatus', 'groundTruth', 'adminNote', 'updatedAt']);
+      allow delete: if isValidId(scanId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    match /scam_radar/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && (existing().verified == true || existing().reportedByUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.verified == true || resource.data.reportedByUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(entryId) &&
+        isVerified() &&
+        isValidScamRadarEntry(incoming(), entryId) &&
+        incoming().reportedByUid == request.auth.uid &&
+        (incoming().verified == false || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId) &&
+        isVerified() &&
+        isValidScamRadarEntry(incoming(), entryId) &&
+        incoming().id == existing().id &&
+        incoming().reportedByUid == existing().reportedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'threatLevel', 'category', 'reportCount', 'updatedAt'])) ||
+          (incoming().verified == existing().verified && incoming().reportCount == existing().reportCount + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['reportCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+  }
+}

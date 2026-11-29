@@ -1,0 +1,108 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile synced across Web and Android devices.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["member", "admin"] },
+        "preferredLanguage": { "type": "string", "enum": ["en", "kn", "hi", "ta", "te", "mr", "bn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted admin role marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "ScanRecord": {
+      "title": "ScanRecord",
+      "description": "Synced threat analysis record with deterministic/AI verdict, risk score, SHA-256 hash, and admin evaluation feedback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "enum": ["Auto", "SMS", "Email", "URL", "Payment Request", "Media / APK"] },
+        "inputPreview": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "verdict": { "type": "string", "enum": ["Safe", "Suspicious", "Potentially Fraudulent"] },
+        "riskScore": { "type": "integer" },
+        "scamCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "reasons": { "type": "array" },
+        "feedbackStatus": { "type": "string", "enum": ["unreviewed", "correct", "incorrect"] },
+        "groundTruth": { "type": "string", "enum": ["Safe", "Suspicious", "Potentially Fraudulent", ""] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "devicePlatform": { "type": "string", "enum": ["web", "android"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "channel", "inputPreview", "verdict", "riskScore", "scamCategory", "sha256", "reasons", "feedbackStatus", "devicePlatform", "createdAt", "updatedAt"]
+    },
+    "ScamRadarEntry": {
+      "title": "ScamRadarEntry",
+      "description": "Crowdsourced Scam Radar URL, UPI ID, or phone indicator cached before external API lookup.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "indicator": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "indicatorType": { "type": "string", "enum": ["url", "upi", "phone", "apk_hash"] },
+        "threatLevel": { "type": "string", "enum": ["Safe", "Suspicious", "Potentially Fraudulent"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reportCount": { "type": "integer" },
+        "reportedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "indicator", "indicatorType", "threatLevel", "category", "reportCount", "reportedByUid", "verified", "createdAt", "updatedAt"]
+    },
+    "SyncDevice": {
+      "title": "SyncDevice",
+      "description": "Registered Web or Android client device linked to a user account for cross-platform sync.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": { "type": "string", "enum": ["web", "android"] },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "appVersion": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "lastSyncAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "platform", "deviceName", "appVersion", "lastSyncAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents restricted to owner or admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin role lookup documents."
+    },
+    "/scans/{scanId}": {
+      "schema": { "$ref": "#/entities/ScanRecord" },
+      "description": "Cross-platform synced threat scans and admin model evaluation feedback."
+    },
+    "/scam_radar/{entryId}": {
+      "schema": { "$ref": "#/entities/ScamRadarEntry" },
+      "description": "Crowdsourced Scam Radar database of reported scam URLs, UPI handles, and numbers."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/SyncDevice" },
+      "description": "Paired Web and Android devices for a user."
+    }
+  }
+}

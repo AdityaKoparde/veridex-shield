@@ -1,0 +1,6 @@
+{
+  "name": "Veridex Shield",
+  "description": "AI Scam Detection, Cyber-Defense & Self-Resolution Hub implementing Detect -> Certify -> Contain -> Escalate, Social Shield, Viral Link Killer, Panic Mode, and cross-platform Web/Android Firebase sync.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

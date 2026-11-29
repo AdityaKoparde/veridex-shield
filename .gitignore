@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.veridex-data/
+.playwright-cli/
+*.pem
+*.key
+*.jks
+*.keystore
+local.properties
