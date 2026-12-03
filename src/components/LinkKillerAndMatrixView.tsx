@@ -34,7 +34,7 @@ import { sanitizePlainInput, sanitizeSafeHref } from '../utils/urlSanitizer';
 
 interface WhoisLookupResult {
   checked: boolean;
-  provider: 'WhoisXML' | 'IP2WHOIS' | 'RDAP' | 'Heuristic';
+  provider: 'Domain Age Radar' | 'Domain Fallback Engine' | 'ICANN RDAP' | 'Heuristic';
   domain: string | null;
   domainAgeDays: number | null;
   isFreshDomain: boolean;
@@ -241,17 +241,17 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
       {/* Header + 3-Step Wizard Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white">Link Killer &amp; Containment Wizard</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-white">Link Inspector &amp; Bank Freeze Helper</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Inspect domain age, neutralize viral forwards, and draft RBI bank freeze emails.
+            Check how old a sketchy website is, stop viral forwards, and draft urgent bank freeze emails.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B132B] p-1">
           {[
-            { step: 1 as const, label: 'Step 1 · Link & WHOIS', icon: Link2 },
-            { step: 2 as const, label: 'Step 2 · OCR & Bank Freeze', icon: Landmark },
-            { step: 3 as const, label: 'Step 3 · Action Matrix', icon: Layers },
+            { step: 1 as const, label: '1. Check a Link', icon: Link2 },
+            { step: 2 as const, label: '2. Receipt Scan & Bank Freeze', icon: Landmark },
+            { step: 3 as const, label: '3. Scam Playbooks', icon: Layers },
           ].map(({ step, label, icon: Icon }) => (
             <button
               key={step}
@@ -278,7 +278,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
               <div className="flex-1 min-w-0">
                 <label htmlFor="link-killer-url" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Target Phishing or Viral Referral URL
+                  Suspicious Link or Website
                 </label>
                 <input
                   id="link-killer-url"
@@ -295,7 +295,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#00F0FF] px-4 py-2.5 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <Globe className="w-4 h-4" aria-hidden="true" />
-                {whoisLoading ? 'Checking WHOIS...' : 'Check Domain Age & Abuse Email'}
+                {whoisLoading ? 'Looking up domain...' : 'Check Domain Age & Abuse Contact'}
               </button>
             </div>
 
@@ -505,15 +505,15 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
             <div>
               <h2 className="text-base sm:text-lg font-bold text-white">
-                OCR Payment Extractor &amp; Bank Freeze Generator
+                Payment Screenshot Reader &amp; Bank Freeze Draft
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Upload a payment screenshot to auto-fill 12-digit UTR, amount, and UPI handle into an RBI Zero Liability freeze email.
+                Upload a UPI or bank screenshot to pull out the 12-digit UTR, amount, and ID into an urgent freeze email.
               </p>
             </div>
             <label className="inline-flex items-center gap-2 rounded-xl bg-[#00F0FF] px-4 py-2.5 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] cursor-pointer whitespace-nowrap">
               <Upload className="w-4 h-4" aria-hidden="true" />
-              <span>{ocrLoading ? 'Extracting Fields...' : 'Upload Payment Screenshot (OCR)'}</span>
+              <span>{ocrLoading ? 'Reading screenshot...' : 'Upload Payment Screenshot'}</span>
               <input type="file" accept="image/*" onChange={handleOcrUpload} className="sr-only" />
             </label>
           </div>

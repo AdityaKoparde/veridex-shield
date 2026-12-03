@@ -220,10 +220,10 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-bold text-white truncate">
-                  Victim Support &amp; App Guide
+                  Veridex Help &amp; Recovery Guide
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
-                  24×7 Cyber Recovery · Multilingual
+                  24×7 Recovery Steps · 7 Languages
                 </div>
               </div>
             </div>
@@ -310,7 +310,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
             {loading && (
               <div className="flex items-start">
                 <div className="rounded-2xl rounded-bl-sm bg-[#0E1838]/90 border border-white/10 px-3.5 py-2.5 text-xs text-slate-400">
-                  Preparing safe recovery steps...
+                  Finding the safest next steps...
                 </div>
               </div>
             )}
@@ -343,7 +343,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
               type="text"
               value={input}
               onChange={(e) => setInput(sanitizePlainInput(e.target.value, 600))}
-              placeholder="Ask how to recover or use a tool..."
+              placeholder="Tell us what happened or ask how to use a tool..."
               className="flex-1 min-w-0 rounded-xl hud-input px-3 py-2 text-xs placeholder:text-slate-500"
             />
             <button

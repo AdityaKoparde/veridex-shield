@@ -102,54 +102,145 @@ export async function signOutFirebase(): Promise<void> {
 }
 
 export async function upsertUserProfileAndDevice(user: User, preferredLanguage = 'en'): Promise<void> {
-  if (!user.emailVerified) return;
-  const userPath = `users/${user.uid}`;
-  const isAdminEmail = user.email === BOOTSTRAP_ADMIN_EMAIL;
-  try {
-    const userRef = doc(db, 'users', user.uid);
-    const snap = await getDocFromServer(userRef);
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        uid: user.uid,
-        displayName: (user.displayName || user.email?.split('@')[0] || 'Veridex User').slice(0, 120),
-        email: (user.email || '').slice(0, 200),
-        photoURL: (user.photoURL || '').slice(0, 500),
-        role: isAdminEmail ? 'admin' : 'member',
-        preferredLanguage,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(userRef, {
-        displayName: (user.displayName || snap.data().displayName || 'Veridex User').slice(0, 120),
-        photoURL: (user.photoURL || '').slice(0, 500),
-        preferredLanguage,
-        updatedAt: serverTimestamp(),
-      });
-    }
+  await auth.authStateReady();
+  const activeUser = auth.currentUser;
+  if (!activeUser || activeUser.uid !== user.uid || !activeUser.emailVerified) return;
 
-    const deviceId = 'web_browser_primary';
-    const deviceRef = doc(db, 'users', user.uid, 'devices', deviceId);
-    const devSnap = await getDocFromServer(deviceRef);
-    if (!devSnap.exists()) {
+  const safeEmail = (activeUser.email || '').trim().slice(0, 200);
+  if (safeEmail.length < 3) return;
+
+  try {
+    await activeUser.getIdToken();
+  } catch {
+    return;
+  }
+
+  if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+
+  const userPath = `users/${activeUser.uid}`;
+  const isAdminEmail = safeEmail.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const userRef = doc(db, 'users', activeUser.uid);
+
+  let snap;
+  try {
+    snap = await getDocFromServer(userRef);
+  } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+
+  const existingData = snap.exists() ? snap.data() : null;
+  const allowedKeys = new Set([
+    'uid',
+    'displayName',
+    'email',
+    'photoURL',
+    'role',
+    'preferredLanguage',
+    'createdAt',
+    'updatedAt',
+  ]);
+  const needsProfileRepair =
+    !existingData ||
+    typeof existingData.uid !== 'string' ||
+    typeof existingData.email !== 'string' ||
+    (existingData.role !== 'member' && existingData.role !== 'admin') ||
+    !existingData.createdAt ||
+    typeof existingData.createdAt?.toMillis !== 'function' ||
+    Object.keys(existingData).some((k) => !allowedKeys.has(k));
+
+  if (!snap.exists() || needsProfileRepair) {
+    try {
+      const preservedCreatedAt =
+        existingData?.createdAt && typeof existingData.createdAt?.toMillis === 'function'
+          ? existingData.createdAt
+          : serverTimestamp();
+      const targetRole = isAdminEmail
+        ? 'admin'
+        : existingData?.role === 'admin' || existingData?.role === 'member'
+          ? existingData.role
+          : 'member';
+      await setDoc(userRef, {
+        uid: activeUser.uid,
+        displayName: (
+          activeUser.displayName ||
+          (typeof existingData?.displayName === 'string' ? existingData.displayName : '') ||
+          safeEmail.split('@')[0] ||
+          'Veridex User'
+        ).slice(0, 120),
+        email: safeEmail,
+        photoURL: (activeUser.photoURL || '').slice(0, 500),
+        role: targetRole,
+        preferredLanguage,
+        createdAt: preservedCreatedAt,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+      handleFirestoreError(error, snap.exists() ? OperationType.UPDATE : OperationType.CREATE, userPath);
+    }
+  } else {
+    try {
+      await updateDoc(userRef, {
+        displayName: (activeUser.displayName || existingData?.displayName || 'Veridex User').slice(0, 120),
+        photoURL: (activeUser.photoURL || '').slice(0, 500),
+        preferredLanguage,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+      handleFirestoreError(error, OperationType.UPDATE, userPath);
+    }
+  }
+
+  if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+
+  const deviceId = 'web_browser_primary';
+  const devicePath = `users/${activeUser.uid}/devices/${deviceId}`;
+  const deviceRef = doc(db, 'users', activeUser.uid, 'devices', deviceId);
+  const safeDeviceName =
+    typeof navigator !== 'undefined' && navigator.userAgent?.trim()
+      ? navigator.userAgent.trim().slice(0, 100)
+      : 'Web Browser';
+
+  let devSnap;
+  try {
+    devSnap = await getDocFromServer(deviceRef);
+  } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+    handleFirestoreError(error, OperationType.GET, devicePath);
+  }
+
+  if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+
+  if (!devSnap.exists()) {
+    try {
       await setDoc(deviceRef, {
         id: deviceId,
-        ownerId: user.uid,
+        ownerId: activeUser.uid,
         platform: 'web',
-        deviceName: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 100) : 'Web Browser',
+        deviceName: safeDeviceName,
         appVersion: '2.0.0-web',
         lastSyncAt: serverTimestamp(),
       });
-    } else {
+    } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+      handleFirestoreError(error, OperationType.CREATE, devicePath);
+    }
+  } else {
+    try {
       await updateDoc(deviceRef, {
         platform: 'web',
-        deviceName: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 100) : 'Web Browser',
+        deviceName: safeDeviceName,
         appVersion: '2.0.0-web',
         lastSyncAt: serverTimestamp(),
       });
+    } catch (error) {
+      if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
+      handleFirestoreError(error, OperationType.UPDATE, devicePath);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
 

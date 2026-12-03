@@ -72,9 +72,9 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
       {/* Header & Situation Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white">Social Shield Recovery</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-white">Social Account Recovery</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Step-by-step containment for cloned profiles and hacked accounts.
+            Practical steps to take back hacked accounts or get fake profiles removed.
           </p>
         </div>
 
@@ -89,7 +89,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
             }`}
           >
             <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-            Fake / Cloned Profile
+            Fake / Cloned Account
           </button>
           <button
             type="button"
@@ -101,7 +101,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
             }`}
           >
             <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
-            Hacked / GhostPairing
+            Hacked / WhatsApp Hijack
           </button>
         </div>
       </div>
@@ -116,9 +116,9 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                 <Megaphone className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">Warn Contacts First</h2>
+                <h2 className="text-base font-bold text-white">Warn Friends Right Away</h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Stop friends from sending UPI money to the impersonator.
+                  Let people know before anyone sends UPI money thinking the fake profile is you.
                 </p>
               </div>
 
@@ -206,9 +206,9 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                 <FileCheck2 className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">Submit Takedown &amp; Hash</h2>
+                <h2 className="text-base font-bold text-white">Report &amp; Request Removal</h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Launch official web takedown forms (works even if the scammer blocked you).
+                  Use the platform’s official report links—these work even if the scammer blocked you.
                 </p>
               </div>
 
@@ -255,9 +255,9 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                 <Scale className="w-4 h-4 text-[#FF2E63]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">Escalate Under IT Rules</h2>
+                <h2 className="text-base font-bold text-white">Escalate if They Don&apos;t Respond</h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  If unresolved after 24–72h, generate a Grievance Appellate Committee appeal.
+                  If the platform hasn’t acted in 24–72 hours, file an official appeal under IT Rules.
                 </p>
               </div>
 
@@ -321,9 +321,9 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
           <section className="hud-card rounded-2xl p-5 flex flex-col justify-between gap-4">
             <div className="space-y-3">
               <span className="text-xs font-mono font-bold text-[#00F0FF]">STEP 1 · RECOVER</span>
-              <h2 className="text-base font-bold text-white">Launch Official Recovery</h2>
+              <h2 className="text-base font-bold text-white">Use Official Account Recovery</h2>
               <p className="text-xs text-slate-400">
-                Never pay fake &ldquo;recovery agents&rdquo;. Open official platform portals directly:
+                Never pay random &ldquo;recovery agents&rdquo; online. Use only the real platform links below:
               </p>
               <div className="space-y-2">
                 {[
@@ -347,10 +347,10 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
           </section>
 
           <section className="hud-card rounded-2xl p-5 space-y-3">
-            <span className="text-xs font-mono font-bold text-amber-400">STEP 2 · GHOSTPAIRING</span>
-            <h2 className="text-base font-bold text-white">Kick Out Linked Devices</h2>
+            <span className="text-xs font-mono font-bold text-amber-400">STEP 2 · LINKED DEVICES</span>
+            <h2 className="text-base font-bold text-white">Log Out Hidden Devices</h2>
             <p className="text-xs text-slate-400">
-              Attackers link hidden browser sessions via QR codes without changing your SIM:
+              Scammers can sneak in through WhatsApp Web QR codes without touching your SIM card:
             </p>
             <ol className="space-y-2 text-xs text-slate-300 list-decimal pl-4">
               <li>Open WhatsApp → <strong className="text-white">Settings → Linked Devices</strong>.</li>

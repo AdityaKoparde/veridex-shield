@@ -15,7 +15,7 @@ const STAGE_DETAILS = [
   {
     id: 1,
     title: '01. Detect',
-    subtitle: 'Deterministic NLP + URL Parser + Gemini / Safe Browsing',
+    subtitle: 'Deterministic NLP + URL Parser + Neural AI / Web Shield',
     detail: 'Inspects SMS, Kanglish forwards, URLs, payment requests, screenshots, and .APK signatures in volatile RAM.',
   },
   {
@@ -638,7 +638,7 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
       <div className="pointer-events-none absolute top-4 left-4 right-4 flex flex-wrap items-start justify-between gap-3">
         <div className="pointer-events-auto rounded-xl border border-white/15 bg-[#080F24]/90 backdrop-blur-md px-3.5 py-2.5 text-slate-100">
           <div className="text-xs font-medium text-slate-400">
-            Veridex 3D Defense Core · Posture: <span className="font-semibold text-white">{posture}</span>
+            3D Safety Overview · Risk Level: <span className="font-semibold text-white">{posture}</span>
           </div>
           {selectedDetail ? (
             <div className="mt-1 text-xs text-slate-300 max-w-md">
@@ -646,7 +646,7 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
             </div>
           ) : (
             <div className="mt-1 text-xs text-slate-300">
-              Drag to orbit or click any 3D perimeter node to inspect Detect, Certify, Contain, or Escalate.
+              Drag to rotate or click any ring node to see how Detect, Save Proof, Stop Harm, and Report work.
             </div>
           )}
         </div>

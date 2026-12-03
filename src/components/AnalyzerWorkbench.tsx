@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Loader2,
   PhoneCall,
   ScanSearch,
   ShieldAlert,
@@ -180,7 +181,7 @@ function RiskGauge({ score, verdict }: { score: number; verdict: ThreatVerdict }
           {clamped}
         </span>
         <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400 mt-1">
-          / 100 Risk
+          out of 100
         </span>
       </div>
     </div>
@@ -203,6 +204,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   const [fileSha256, setFileSha256] = useState<string>('');
   const [isDragging, setIsDragging] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [scanPhase, setScanPhase] = useState<'idle' | 'hashing' | 'triage' | 'complete'>('idle');
+  const [scanDurationMs, setScanDurationMs] = useState<number | null>(null);
+  const [scanElapsedMs, setScanElapsedMs] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeResult, setActiveResult] = useState<AnalyzedScanEntry | null>(null);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
@@ -214,6 +218,19 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isAnalyzing) {
+      setScanElapsedMs(0);
+      return;
+    }
+    const start = performance.now();
+    setScanElapsedMs(100);
+    const id = window.setInterval(() => {
+      setScanElapsedMs(Math.round(performance.now() - start));
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [isAnalyzing]);
 
   const processSelectedFile = async (file: File) => {
     setErrorMsg('');
@@ -230,7 +247,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         setUploadedMediaBase64('');
         setUploadedMediaMime('');
         setErrorMsg(
-          'Attached media exceeds 10 MB live-API payload limit; SHA-256 forensic hash computed locally in volatile memory.'
+          'This file is over 10 MB, so it cannot be uploaded to live checks—we still created a local SHA-256 fingerprint on your device.'
         );
       } else {
         const reader = new FileReader();
@@ -287,6 +304,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
 
     setErrorMsg('');
     setIsAnalyzing(true);
+    setScanPhase('hashing');
+    setScanDurationMs(null);
+    const startedAt = performance.now();
 
     try {
       const deterministic = analyzeThreatDeterministic(textToAnalyze, chosenChannel, {
@@ -295,24 +315,25 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       });
 
       const computedHash = fileSha256 || (await computeSha256Text(textToAnalyze));
+      setScanPhase('triage');
       const urls = deterministic.urlIndicators.map((u) => u.url);
       const scanId = `scan_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const createdAt = new Date().toISOString();
 
-      let aiStatusNote = 'Multilingual NLP complete · Verifying threat intelligence APIs...';
-      let safeBrowsingStatus = 'Checking URL reputation...';
+      let aiStatusNote = 'Language check finished · Verifying links and file safety...';
+      let safeBrowsingStatus = 'Checking link safety...';
       let aiSummary: string | undefined;
       let detectedLanguage: string | undefined;
       let finalResult = deterministic;
       let diagnostics: ExternalDiagnostics = {
         scamRadarCacheHit: false,
         scamRadarMatches: deterministic.radarMatches,
-        safeBrowsingStatus: 'Checking Google Safe Browsing...',
-        virusTotalStatus: 'Checking VirusTotal v3...',
-        whoisStatus: 'Checking WHOIS age & registrar...',
-        hiveAiStatus: uploadedMediaBase64 ? 'Inspecting media on Hive AI...' : 'No media attached',
+        safeBrowsingStatus: 'Checking link safety...',
+        virusTotalStatus: 'Scanning link or file...',
+        whoisStatus: 'Looking up domain age...',
+        hiveAiStatus: uploadedMediaBase64 ? 'Checking image or video for AI manipulation...' : 'No media attached',
         realityDefenderStatus: uploadedMediaBase64
-          ? 'Inspecting media on Reality Defender...'
+          ? 'Checking audio for voice cloning...'
           : 'No media attached',
       };
 
@@ -337,13 +358,14 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       };
       setActiveResult(instantEntry);
 
-      aiStatusNote = 'Multilingual NLP & URL parser complete.';
-      safeBrowsingStatus = 'URL heuristic check complete.';
+      aiStatusNote = 'Language & link pattern checks finished.';
+      safeBrowsingStatus = 'Basic link safety check complete.';
 
       try {
         const resp = await fetch('/api/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(13500),
           body: JSON.stringify({
             content: textToAnalyze,
             channel: chosenChannel,
@@ -447,7 +469,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             boostedTotal = Math.max(boostedTotal, 88);
             nextVerdict = 'Potentially Fraudulent';
             extraReasons.push(
-              `Google Safe Browsing flagged malicious URL(s): ${data.safeBrowsing.flaggedUrls.join(', ')}`
+              `Web Phish Shield flagged malicious URL(s): ${data.safeBrowsing.flaggedUrls.join(', ')}`
             );
           }
 
@@ -465,7 +487,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
               nextScamId = 'fake_loan_apk';
             }
             extraReasons.push(
-              `VirusTotal flagged ${data.virusTotal.maliciousCount} malicious / ${data.virusTotal.suspiciousCount} suspicious engine detection(s).`
+              `APK & File Sandbox flagged ${data.virusTotal.maliciousCount} malicious / ${data.virusTotal.suspiciousCount} suspicious detection(s).`
             );
           }
 
@@ -486,7 +508,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
               nextScamId = 'deepfake_sextortion';
             }
             extraReasons.push(
-              `Hive AI deepfake/synthetic media score ${data.hiveAi.deepfakeScore}% (${data.hiveAi.matchedClasses.join(', ') || 'AI manipulated'}).`
+              `Deepfake Vision Core synthetic/deepfake media score ${data.hiveAi.deepfakeScore}% (${data.hiveAi.matchedClasses.join(', ') || 'AI manipulated'}).`
             );
           }
 
@@ -498,7 +520,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
               nextScamId = 'deepfake_sextortion';
             }
             extraReasons.push(
-              `Reality Defender flagged media as ${data.realityDefender.verdictStatus || 'MANIPULATED'}${data.realityDefender.deepfakeScore !== null ? ` (${data.realityDefender.deepfakeScore}%)` : ''}.`
+              `Voice & Audio Guard flagged media as ${data.realityDefender.verdictStatus || 'MANIPULATED'}${data.realityDefender.deepfakeScore !== null ? ` (${data.realityDefender.deepfakeScore}%)` : ''}.`
             );
           }
 
@@ -637,6 +659,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
 
       setActiveResult(entry);
       onScanComplete(entry);
+      setScanDurationMs(Math.max(120, Math.round(performance.now() - startedAt)));
+      setScanPhase('complete');
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 60);
@@ -681,8 +705,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       if (scamId === 'upi_phishing_bank_fraud' || scamId === 'fake_ecommerce_crypto_task' || entry.riskScore >= 75) {
         cards.push({
           id: 'call-1930',
-          title: 'Call 1930 Now',
-          instruction: 'Freeze scammer mule accounts within the Golden Hour (1–2 hrs).',
+          title: 'Call 1930 Right Away',
+          instruction: 'Report fast within the first 1–2 hours to help freeze the scammer’s account.',
           ctaLabel: 'Dial 1930',
           kind: 'tel',
           href: 'tel:1930',
@@ -694,7 +718,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         cards.push({
           id: 'report-chakshu',
           title: 'Report on Chakshu',
-          instruction: 'Hang up immediately and flag this fake police/customs caller.',
+          instruction: 'Hang up immediately and report this fake police or customs caller.',
           ctaLabel: 'Open Chakshu',
           kind: 'url',
           href: 'https://sancharsaathi.gov.in/sfc/',
@@ -702,8 +726,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         });
         cards.push({
           id: 'panic-guide',
-          title: 'Calm Panic Mode',
-          instruction: 'Open voice-guided containment steps in your language.',
+          title: 'Calm Step-by-Step Mode',
+          instruction: 'See simple voice-guided steps in your language to stay calm and act fast.',
           ctaLabel: 'Open Panic Mode',
           kind: 'fn',
           onClick: onOpenPanicMode,
@@ -712,8 +736,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       } else if (scamId === 'upi_phishing_bank_fraud') {
         cards.push({
           id: 'bank-freeze',
-          title: 'Generate Bank Freeze Email',
-          instruction: 'Auto-fill RBI Zero Liability Nodal freeze draft & UPI AutoPay guide.',
+          title: 'Draft a Bank Freeze Email',
+          instruction: 'Auto-fill a freeze request for your bank’s nodal officer and check UPI AutoPay.',
           ctaLabel: 'Open Link Killer',
           kind: 'fn',
           onClick: onJumpToLinkKiller,
@@ -723,7 +747,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         cards.push({
           id: 'report-chakshu',
           title: 'Report on Chakshu',
-          instruction: 'Block the viral scam link sender via Sanchar Saathi.',
+          instruction: 'Flag the sender spreading this fake forward on Sanchar Saathi.',
           ctaLabel: 'Open Chakshu',
           kind: 'url',
           href: 'https://sancharsaathi.gov.in/sfc/',
@@ -786,9 +810,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     if (cards.length === 0) {
       cards.push({
         id: 'safe-check',
-        title: 'Looks Safe — Stay Alert',
-        instruction: 'Always verify sender domains before sharing OTPs, PINs, or payments.',
-        ctaLabel: 'Inspect Details',
+        title: 'Looks Safe — Still Stay Careful',
+        instruction: 'Nothing suspicious jumped out, but never share OTPs, PINs, or send money under pressure.',
+        ctaLabel: 'See Breakdown',
         kind: 'fn',
         onClick: () => setShowTechnicalDetails(true),
         accent: 'cyan',
@@ -844,7 +868,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 rows={4}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                placeholder="Paste SMS, WhatsApp forward (English / Kanglish / Hindi / vernacular), URL, or payment text — or drag & drop Image / Audio / Video / .APK..."
+                placeholder="Paste a suspicious SMS, WhatsApp forward (English, Kanglish, Hindi, or regional), payment message, or link — or drop an image, audio, video, or .APK file..."
                 className="w-full rounded-xl hud-input px-4 py-3.5 text-sm text-slate-100 placeholder:text-slate-500 resize-y"
               />
             </div>
@@ -859,8 +883,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 <Upload className="w-4 h-4 text-[#00F0FF] shrink-0" aria-hidden="true" />
                 <span>
                   {uploadedFileName
-                    ? `Attached: ${uploadedFileName} (SHA-256 Ready)`
-                    : 'Drag & drop or upload Image / Audio / Video / .APK'}
+                    ? `Attached: ${uploadedFileName} (Fingerprint Ready)`
+                    : 'Attach or drop a screenshot, voice note, video, or .APK'}
                 </span>
               </button>
               <input
@@ -897,7 +921,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             {/* 4 Compact One-Click Demo Chips + Bold Primary CTA */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-400 mr-1">Try demo:</span>
+                <span className="text-[11px] font-medium text-slate-400 mr-1">Test an example:</span>
                 {HERO_DEMO_CHIPS.map(({ id, chipLabel }) => {
                   const preset = SAMPLE_PRESETS.find((p) => p.id === id);
                   if (!preset) return null;
@@ -927,24 +951,147 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 type="button"
                 disabled={isAnalyzing}
                 onClick={() => handleAnalyze()}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#00F0FF] px-6 py-3 text-sm font-bold text-[#060B19] hover:bg-[#47f4ff] disabled:opacity-60 transition-all shadow-[0_0_20px_rgba(0,240,255,0.22)] whitespace-nowrap shrink-0"
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                  isAnalyzing
+                    ? 'bg-[#00F0FF]/85 text-[#060B19] ring-2 ring-[#00F0FF]/50 shadow-[0_0_24px_rgba(0,240,255,0.4)] cursor-wait'
+                    : 'bg-[#00F0FF] text-[#060B19] hover:bg-[#47f4ff] shadow-[0_0_20px_rgba(0,240,255,0.22)]'
+                }`}
               >
-                <ScanSearch className="w-4 h-4" aria-hidden="true" />
-                <span>{isAnalyzing ? 'Scanning Threat...' : 'Scan Threat'}</span>
+                {isAnalyzing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ScanSearch className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{isAnalyzing ? 'Checking...' : 'Check Now'}</span>
               </button>
             </div>
+
+            {/* Immediate In-Card Live Scanning / Done Feedback (Always visible above mobile fold) */}
+            {isAnalyzing ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-xl border border-[#00F0FF]/40 bg-[#061328]/90 px-3.5 py-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-2 font-semibold text-[#00F0FF]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    <span>
+                      {scanPhase === 'hashing'
+                        ? 'Checking · Creating local file fingerprint...'
+                        : 'Checking · Inspecting links, domain age & language patterns...'}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11px] font-bold text-[#00F0FF] tabular-nums shrink-0">
+                    {(scanElapsedMs / 1000).toFixed(1)}s
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#00F0FF]/20 via-[#00F0FF] to-emerald-400 animate-scan-sweep" />
+                </div>
+              </div>
+            ) : scanPhase === 'complete' && activeResult ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/12 px-3.5 py-2 text-xs"
+              >
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    Check Finished{scanDurationMs ? ` in ${(scanDurationMs / 1000).toFixed(1)}s` : ''}
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-emerald-200">
+                  DONE · {activeResult.verdict.toUpperCase()}
+                </span>
+              </div>
+            ) : null}
           </div>
         </div>
 
         {/* Subtle Single Trust Line */}
         <p className="text-center text-xs text-slate-400">
-          🔒 Processed in volatile RAM (Zero-Storage) · Section 65B / BSA Forensic Ready
+          🔒 Everything stays in temporary memory — nothing you paste or upload is saved on our servers.
         </p>
       </section>
 
+      {/* Detailed 3-Step Live Progress Tracker OR Anchored Results + Scan Complete Strip */}
+      {isAnalyzing && (
+        <section
+          aria-label="Detailed Threat Scan Progress"
+          className="max-w-5xl mx-auto hud-card-elevated rounded-2xl p-4 sm:p-5 border border-[#00F0FF]/45 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Loader2 className="w-5 h-5 text-[#00F0FF] animate-spin shrink-0" aria-hidden="true" />
+              <div>
+                <div className="text-sm font-bold text-white">
+                  Running Your Safety Check…
+                </div>
+                <div className="text-xs text-slate-300">
+                  {scanPhase === 'hashing'
+                    ? 'Step 1 of 3 · Creating a private SHA-256 fingerprint on your device...'
+                    : 'Step 2 of 3 · Checking known scams, link age, file safety & AI clues...'}
+                </div>
+              </div>
+            </div>
+            <span className="rounded-full border border-[#00F0FF]/40 bg-[#00F0FF]/12 px-3 py-1 text-[11px] font-mono font-semibold text-[#00F0FF] animate-pulse">
+              CHECKING · {(scanElapsedMs / 1000).toFixed(1)}s
+            </span>
+          </div>
+
+          <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+            <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#00F0FF]/20 via-[#00F0FF] to-emerald-400 animate-scan-sweep" />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+            <div className="flex items-center gap-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-emerald-300 font-medium">
+              {scanPhase === 'hashing' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>1. Private File Fingerprint</span>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-[#00F0FF]/30 bg-[#00F0FF]/10 px-3 py-1.5 text-[#00F0FF] font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              <span>2. Links, Domain &amp; File Check</span>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-[#00F0FF]/30 bg-[#00F0FF]/10 px-3 py-1.5 text-[#00F0FF] font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              <span>3. Language &amp; Media Check</span>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Progressive 3-Card Results View (Shown After Scanning) */}
       {activeResult && (
-        <div ref={resultsRef} className="max-w-5xl mx-auto space-y-5">
+        <div
+          ref={resultsRef}
+          className={`max-w-5xl mx-auto space-y-5 scroll-mt-32 sm:scroll-mt-24 transition-opacity duration-200 ${
+            isAnalyzing ? 'opacity-60 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          {!isAnalyzing && scanPhase === 'complete' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-4 py-2.5 text-xs"
+            >
+              <div className="flex items-center gap-2 font-semibold text-emerald-300">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  All checks finished
+                  {scanDurationMs ? ` in ${(scanDurationMs / 1000).toFixed(1)}s` : ''}
+                </span>
+              </div>
+              <span className="font-mono text-[11px] text-emerald-200/90">
+                DONE · {activeResult.verdict.toUpperCase()}
+              </span>
+            </div>
+          )}
           {/* Card A: Clear Verdict Card */}
           <section
             aria-label="Scan Verdict"
@@ -1009,7 +1156,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             {/* Highlighted Trigger Phrases */}
             <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-4 space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Highlighted Trigger Phrases
+                Phrases that raised red flags
               </div>
               <HighlightedContent
                 text={activeResult.inputPreview}
@@ -1023,10 +1170,10 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
-                <span>Do This Now — Immediate Self-Solve Actions</span>
+                <span>What You Can Do Right Now</span>
               </h2>
               <span className="text-xs font-mono text-slate-400">
-                Urgency: {activeResult.analysis.resolutionBlueprint.urgency_level}
+                Priority: {activeResult.analysis.resolutionBlueprint.urgency_level}
               </span>
             </div>
 
@@ -1085,9 +1232,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
           <section aria-label="Evidence and Government Escalation" className="hud-card rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-white">Evidence &amp; Government Escalation</h2>
+                <h2 className="text-base font-bold text-white">Save Your Proof &amp; Report Officially</h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Download your SHA-256 certified PDF first, then file directly on the national portal.
+                  Download your timestamped PDF proof first, then attach it if you file a cybercrime report.
                 </p>
               </div>
               <button
@@ -1104,7 +1251,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 ) : (
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span>{copiedSummary ? 'Copied Summary' : '1-Click Copy Incident Summary'}</span>
+                <span>{copiedSummary ? 'Copied Summary' : 'Copy Incident Summary'}</span>
               </button>
             </div>
 
@@ -1125,7 +1272,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 border border-white/15 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:border-[#00F0FF]/60 hover:text-[#00F0FF] transition-colors"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
-                <span>Download Forensic PDF</span>
+                <span>Save Evidence PDF</span>
               </button>
 
               <a
@@ -1134,7 +1281,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#FF2E63] px-4 py-3 text-xs sm:text-sm font-bold text-white hover:bg-[#e11d52] transition-colors"
               >
-                <span>File on Cybercrime.gov.in</span>
+                <span>Report on Cybercrime.gov.in</span>
                 <ExternalLink className="w-4 h-4" aria-hidden="true" />
               </a>
             </div>
@@ -1192,14 +1339,14 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             >
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-white">
-                  Technical Forensics &amp; API Breakdown
+                  How We Reached This Result (Technical Details)
                 </div>
                 <div className="font-mono text-xs text-slate-400 truncate mt-0.5">
                   SHA-256: {activeResult.sha256}
                 </div>
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#00F0FF] shrink-0">
-                <span>{showTechnicalDetails ? 'Hide Details' : 'Inspect Forensics'}</span>
+                <span>{showTechnicalDetails ? 'Hide Details' : 'Show Breakdown'}</span>
                 {showTechnicalDetails ? (
                   <ChevronUp className="w-4 h-4" aria-hidden="true" />
                 ) : (
@@ -1213,19 +1360,19 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 {/* Score Breakdown */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-3.5">
-                    <div className="text-slate-400">NLP / Text Signals</div>
+                    <div className="text-slate-400">Message &amp; Text Clues</div>
                     <div className="font-mono text-lg font-bold text-white tabular-nums mt-1">
                       {activeResult.analysis.breakdown.textScore} / 60
                     </div>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-3.5">
-                    <div className="text-slate-400">URL / Domain Risk</div>
+                    <div className="text-slate-400">Link &amp; Domain Clues</div>
                     <div className="font-mono text-lg font-bold text-white tabular-nums mt-1">
                       {activeResult.analysis.breakdown.urlScore} / 35
                     </div>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-3.5">
-                    <div className="text-slate-400">Behavior / Media</div>
+                    <div className="text-slate-400">Behavior &amp; Media Clues</div>
                     <div className="font-mono text-lg font-bold text-white tabular-nums mt-1">
                       {activeResult.analysis.breakdown.behaviorScore} / 25
                     </div>
@@ -1235,7 +1382,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 {/* Itemized Reasons */}
                 {activeResult.reasons.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-xs font-semibold text-slate-300">Itemized Reasons Detected</div>
+                    <div className="text-xs font-semibold text-slate-300">Why this was flagged</div>
                     <ul className="space-y-1.5 text-xs text-slate-300">
                       {activeResult.reasons.map((reason, idx) => (
                         <li key={idx} className="flex items-start gap-2">
@@ -1250,10 +1397,10 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 {/* Individual Engine Outputs */}
                 {activeResult.diagnostics && (
                   <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-4 space-y-2.5 text-xs">
-                    <div className="font-semibold text-white">Engine Diagnostics</div>
+                    <div className="font-semibold text-white">Check-by-Check Breakdown</div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-300">
                       <div>
-                        <span className="text-slate-400">AI Triage:</span> {activeResult.aiStatusNote}
+                        <span className="text-slate-400">Language &amp; AI Check:</span> {activeResult.aiStatusNote}
                       </div>
                       <div>
                         <span className="text-slate-400">Scam Radar Cache:</span>{' '}
@@ -1262,23 +1409,23 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                           : 'No verified cache match'}
                       </div>
                       <div>
-                        <span className="text-slate-400">Google Safe Browsing:</span>{' '}
+                        <span className="text-slate-400">Web Phish Shield:</span>{' '}
                         {activeResult.diagnostics.safeBrowsingStatus}
                       </div>
                       <div>
-                        <span className="text-slate-400">VirusTotal v3:</span>{' '}
+                        <span className="text-slate-400">APK &amp; File Sandbox:</span>{' '}
                         {activeResult.diagnostics.virusTotalStatus}
                       </div>
                       <div>
-                        <span className="text-slate-400">WHOIS / RDAP:</span>{' '}
+                        <span className="text-slate-400">Domain / WHOIS:</span>{' '}
                         {activeResult.diagnostics.whoisStatus}
                       </div>
                       <div>
-                        <span className="text-slate-400">Hive AI Deepfake:</span>{' '}
+                        <span className="text-slate-400">Deepfake Vision Core:</span>{' '}
                         {activeResult.diagnostics.hiveAiStatus}
                       </div>
                       <div>
-                        <span className="text-slate-400">Reality Defender:</span>{' '}
+                        <span className="text-slate-400">Voice &amp; Audio Guard:</span>{' '}
                         {activeResult.diagnostics.realityDefenderStatus}
                       </div>
                     </div>

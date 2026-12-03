@@ -83,9 +83,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Top Back Action */}
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white">User Profile</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-white">Your Profile</h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Account session, synced devices, and your personal scan history.
+            Your account, synced devices, and the checks you&apos;ve run.
           </p>
         </div>
         <button
@@ -119,7 +119,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <h2 className="text-base font-bold text-white truncate">
                 {isGoogleSignedIn
                   ? displayName || googleEmail || 'Signed-In User'
-                  : 'Local Guest Session'}
+                  : 'Guest Session (This Browser Only)'}
               </h2>
               {isGoogleAdmin && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#00F0FF]/40 bg-[#00F0FF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#00F0FF]">
@@ -224,8 +224,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </h3>
             <p className="text-xs text-slate-400">
               {isGoogleSignedIn
-                ? 'Synced privately to your Firestore account across sessions.'
-                : 'Showing scans from your current volatile session.'}
+                ? 'Saved privately to your account so you can revisit them anytime.'
+                : 'Showing checks from this browser session only (not saved permanently).'}
             </p>
           </div>
 

@@ -6,6 +6,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
@@ -42,6 +43,7 @@ import {
   type ServerAdminStatus,
 } from './components/HistoryEvaluationResearchView';
 import { ProfileView } from './components/ProfileView';
+import { ReviewsSection } from './components/ReviewsSection';
 
 type PrimaryTab = 'analyzer' | 'social' | 'matrix' | 'pipeline3d' | 'history' | 'profile';
 
@@ -252,15 +254,22 @@ export default function App() {
     refreshServerPublicAndStatus(null);
   }, [refreshServerPublicAndStatus]);
 
+  const languageRef = useRef(language);
   useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setFirebaseUser(user);
       setAuthReady(true);
       if (user && user.emailVerified) {
         try {
-          await upsertUserProfileAndDevice(user, language);
+          await upsertUserProfileAndDevice(user, languageRef.current);
         } catch (err) {
-          console.error('Failed to sync profile:', err);
+          console.warn('Profile sync skipped:', err instanceof Error ? err.message : err);
         }
       } else {
         setFirestoreScans([]);
@@ -268,8 +277,11 @@ export default function App() {
         setPairedDevices([]);
       }
     });
-    return () => unsub();
-  }, [language]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
@@ -606,21 +618,21 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#060B19] text-slate-100 flex flex-col">
       {/* Minimal Single-Bar Cyber-Command HUD Header */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#060B19]/90 backdrop-blur-xl">
-        <div className="mx-auto flex flex-wrap lg:flex-nowrap min-h-16 max-w-7xl items-center justify-between gap-x-4 gap-y-2 px-4 sm:px-6 py-2 lg:py-0">
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#060B19]/95 backdrop-blur-xl">
+        <div className="mx-auto flex flex-wrap lg:flex-nowrap min-h-14 lg:h-16 max-w-7xl items-center justify-between gap-x-2 sm:gap-x-4 gap-y-2 px-3 sm:px-6 py-2 lg:py-0">
           {/* Brand Logo -> Opens Dedicated Profile & Self-History Page */}
           <button
             type="button"
-            title="Open User Profile & Log Out"
+            title="View your profile, personal scans & sign out"
             onClick={() => setActiveTab('profile')}
-            className={`flex items-center gap-2.5 text-white font-display font-bold text-base tracking-tight whitespace-nowrap shrink-0 order-1 rounded-xl px-2 py-1 -ml-2 transition-colors ${
+            className={`flex items-center gap-1.5 sm:gap-2.5 text-white font-display font-bold text-[13px] sm:text-base tracking-tight whitespace-nowrap shrink-0 order-1 rounded-xl px-1 sm:px-2 py-1 -ml-1 sm:-ml-2 transition-colors ${
               activeTab === 'profile'
                 ? 'bg-[#00F0FF]/12 ring-1 ring-[#00F0FF]/40'
                 : 'hover:bg-white/5'
             }`}
           >
-            <div className="w-8 h-8 rounded-lg bg-[#00F0FF]/12 border border-[#00F0FF]/40 flex items-center justify-center">
-              <Shield className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#00F0FF]/12 border border-[#00F0FF]/40 flex items-center justify-center shrink-0">
+              <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#00F0FF]" aria-hidden="true" />
             </div>
             <span>Veridex Shield</span>
           </button>
@@ -628,7 +640,7 @@ export default function App() {
           {/* 5 Clean Navigation Tabs */}
           <nav
             aria-label="Primary Modules"
-            className="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap lg:flex-nowrap items-center gap-1 pb-1 lg:pb-0"
+            className="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap lg:flex-nowrap items-center gap-1 pb-0.5 lg:pb-0"
           >
             {(
               [
@@ -658,11 +670,11 @@ export default function App() {
           </nav>
 
           {/* Right Utilities: Language Switcher + Engines Popover Pill + Panic Mode */}
-          <div className="order-2 lg:order-3 flex items-center gap-2 shrink-0">
+          <div className="order-2 lg:order-3 flex items-center gap-1 sm:gap-2 shrink-0">
             {!isOnline && (
               <span
                 title="Offline Deterministic Mode Active"
-                className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-950/30 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
+                className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-950/30 px-2 py-1 text-[11px] font-semibold text-amber-300"
               >
                 <WifiOff className="w-3 h-3" aria-hidden="true" />
                 <span className="hidden sm:inline">Offline</span>
@@ -673,7 +685,7 @@ export default function App() {
               aria-label="Interface Language"
               value={language}
               onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
-              className="rounded-lg border border-white/15 bg-[#0B132B] px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-[#00F0FF] focus:outline-none"
+              className="rounded-lg border border-white/15 bg-[#0B132B] px-1.5 sm:px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-[#00F0FF] focus:outline-none"
             >
               {COMPACT_LANG_OPTIONS.map((opt) => (
                 <option key={opt.code} value={opt.code}>
@@ -683,48 +695,61 @@ export default function App() {
             </select>
 
             {/* Compact Green Status Pill Popover */}
-            <div ref={enginesPopoverRef} className="relative">
+            <div ref={enginesPopoverRef} className="sm:relative">
               <button
                 type="button"
                 onClick={() => setEnginesOpen((v) => !v)}
                 aria-expanded={enginesOpen}
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
+                aria-label="Live Safety Checks"
+                className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 sm:px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">
                   {activeLiveCount > 0
-                    ? `${activeLiveCount}/${totalEnginesCount} Live · ${totalEnginesCount}/${totalEnginesCount} Ready`
-                    : `${totalEnginesCount}/${totalEnginesCount} Engines Ready`}
+                    ? `${activeLiveCount}/${totalEnginesCount} Live · All ${totalEnginesCount} Ready`
+                    : `All ${totalEnginesCount} Checks Ready`}
                 </span>
-                <span className="sm:hidden">{totalEnginesCount}/{totalEnginesCount}</span>
-                <ChevronDown className="w-3.5 h-3.5 opacity-80" aria-hidden="true" />
+                <span className="sm:hidden tabular-nums">
+                  {activeLiveCount > 0 ? `${activeLiveCount}/${totalEnginesCount}` : `${totalEnginesCount}/${totalEnginesCount}`}
+                </span>
+                <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-80" aria-hidden="true" />
               </button>
 
               {enginesOpen && (
-                <div className="absolute right-0 mt-2 w-[min(21rem,calc(100vw-2rem))] rounded-2xl border border-white/15 bg-[#080F24]/95 backdrop-blur-xl p-3.5 shadow-2xl shadow-black/80 z-50 space-y-2">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                    <span className="text-xs font-bold text-white">Threat Intelligence Engines</span>
-                    <span className="text-[11px] font-mono text-[#00F0FF]">
-                      {activeLiveCount}/{totalEnginesCount} Live Keys
-                    </span>
+                <div className="fixed inset-x-3 top-14 sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-84 rounded-2xl border border-[#00F0FF]/25 bg-[#09122B] p-3.5 shadow-2xl shadow-black/90 z-50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                    <span className="text-xs font-bold text-white">Live Safety Checks</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] font-mono text-[#00F0FF]">
+                        {activeLiveCount}/{totalEnginesCount} Live
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEnginesOpen(false)}
+                        aria-label="Close safety checks panel"
+                        className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                  <ul className="space-y-1.5 max-h-[75vh] overflow-y-auto">
+                  <ul className="space-y-1.5 max-h-[65vh] sm:max-h-[75vh] overflow-y-auto">
                     {(threatEngines.length > 0
                       ? threatEngines
                       : [
-                          { id: 'hive_ai', name: 'Hive AI', role: 'Deepfake & Synthetic Media', configured: false },
-                          { id: 'reality_defender', name: 'Reality Defender', role: 'Voice Clone & Media Forensics', configured: false },
-                          { id: 'safe_browsing', name: 'Google Safe Browsing', role: 'Phishing & Malware URLs', configured: false },
-                          { id: 'virustotal', name: 'VirusTotal v3', role: '.APK & Multi-Engine URL Scan', configured: false },
-                          { id: 'whois_xml', name: 'WhoisXML', role: 'Domain Age & Abuse Email', configured: false },
-                          { id: 'ip2whois', name: 'IP2WHOIS', role: 'WHOIS Automatic Fallback', configured: false },
-                          { id: 'gemini_ai', name: 'Gemini AI', role: 'Multilingual Semantic Triage', configured: false },
-                          { id: 'deterministic_nlp', name: 'Multilingual NLP', role: 'Offline Rules & Scam Radar', configured: true },
+                          { id: 'hive_ai', name: 'Deepfake Vision Core', role: 'Deepfake & Synthetic Media', configured: false },
+                          { id: 'reality_defender', name: 'Voice & Audio Guard', role: 'Voice Clone & Media Forensics', configured: false },
+                          { id: 'safe_browsing', name: 'Web Phish Shield', role: 'Phishing & Malware URLs', configured: false },
+                          { id: 'virustotal', name: 'APK & File Sandbox', role: '.APK & Multi-Engine URL Scan', configured: false },
+                          { id: 'whois_xml', name: 'Domain Age Radar', role: 'Domain Age & Abuse Email', configured: false },
+                          { id: 'ip2whois', name: 'Domain Fallback Engine', role: 'Domain Lookup Fallback', configured: false },
+                          { id: 'gemini_ai', name: 'Veridex Neural AI', role: 'Multilingual Semantic Triage', configured: false },
+                          { id: 'deterministic_nlp', name: 'Multilingual Rules Engine', role: 'Offline Rules & Scam Radar', configured: true },
                         ]
                     ).map((eng) => (
                       <li
                         key={eng.id}
-                        className="flex items-center justify-between gap-2 text-xs rounded-lg bg-white/[0.03] px-2.5 py-1.5"
+                        className="flex items-center justify-between gap-2 text-xs rounded-lg bg-white/[0.04] px-2.5 py-1.5"
                       >
                         <div className="min-w-0">
                           <div className="font-semibold text-white truncate">{eng.name}</div>
@@ -738,12 +763,12 @@ export default function App() {
                           {eng.configured ? (
                             <>
                               <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                              Active
+                              Online
                             </>
                           ) : (
                             <>
                               <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                              Fallback Ready
+                              Offline Ready
                             </>
                           )}
                         </span>
@@ -758,10 +783,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPanicOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF2E63] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#e11d52] transition-colors shadow-[0_0_16px_rgba(255,46,99,0.28)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-[#FF2E63] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-white hover:bg-[#e11d52] transition-colors shadow-[0_0_16px_rgba(255,46,99,0.28)] whitespace-nowrap shrink-0"
             >
-              <ShieldAlert className="w-4 h-4" aria-hidden="true" />
-              <span>Panic Mode</span>
+              <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden min-[430px]:inline">Panic Mode</span>
+              <span className="min-[430px]:hidden">Panic</span>
             </button>
           </div>
         </div>
@@ -800,14 +826,14 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h1 className="text-xl sm:text-2xl font-bold text-white">
-                  3D Cyber-Defense Pipeline
+                  How Veridex Protects You
                 </h1>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Detect → Certify → Contain (Self-Solve) → Escalate (Govt)
+                  Spot the scam → Save proof → Stop the damage → Report safely
                 </p>
               </div>
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">Posture:</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400">Preview risk level:</span>
                 {(['Safe', 'Suspicious', 'Potentially Fraudulent'] as ThreatVerdict[]).map((p) => (
                   <button
                     key={p}
@@ -835,29 +861,29 @@ export default function App() {
               {[
                 {
                   stage: 1,
-                  title: '01. Detect',
-                  desc: 'Multilingual NLP, URL parser, Threat APIs, and Gemini multimodal inspection.',
+                  title: '01. Spot the Scam',
+                  desc: 'Checks SMS, forwards, links, payment screenshots, and .APK files across Indian languages.',
                   action: 'Open Scanner',
                   target: 'analyzer' as PrimaryTab,
                 },
                 {
                   stage: 2,
-                  title: '02. Certify',
-                  desc: 'Client-side SHA-256 hash + Section 65B / BSA compliant Forensic PDF.',
-                  action: 'Certify Proof',
+                  title: '02. Save Proof',
+                  desc: 'Creates a SHA-256 file fingerprint and a clean PDF record right on your device.',
+                  action: 'Save Proof',
                   target: 'analyzer' as PrimaryTab,
                 },
                 {
                   stage: 3,
-                  title: '03. Contain',
-                  desc: 'StopNCII, Bank Freeze mailto, GhostPairing logout, Chain-Breaker cards.',
+                  title: '03. Stop the Damage',
+                  desc: 'Quick steps to block morphed photos, draft bank-freeze emails, and secure hijacked accounts.',
                   action: 'Open Link Killer',
                   target: 'matrix' as PrimaryTab,
                 },
                 {
                   stage: 4,
-                  title: '04. Escalate',
-                  desc: 'Golden Hour 1930 helpline, cybercrime.gov.in, Chakshu & Tele-MANAS 14416.',
+                  title: '04. Report Safely',
+                  desc: 'Direct links and helplines for 1930, cybercrime.gov.in, Chakshu & Tele-MANAS 14416.',
                   action: 'Open Directory',
                   target: 'history' as PrimaryTab,
                 },
@@ -884,20 +910,23 @@ export default function App() {
         )}
 
         {activeTab === 'history' && (
-          <HistoryEvaluationResearchView
-            records={mergedRecords}
-            radarItems={mergedRadar}
-            isGoogleSignedIn={Boolean(firebaseUser)}
-            isGoogleAdmin={isGoogleAdmin}
-            googleEmail={firebaseUser?.email || null}
-            pairedDevices={pairedDevices}
-            onGoogleSignIn={handleGoogleSignIn}
-            onGoogleSignOut={() => signOutFirebase()}
-            onUpdateFeedback={handleUpdateFeedback}
-            onDeleteRecord={handleDeleteRecord}
-            onAddRadarIndicator={handleAddRadarIndicator}
-            onDeleteRadarIndicator={handleDeleteRadarIndicator}
-          />
+          <>
+            <HistoryEvaluationResearchView
+              records={mergedRecords}
+              radarItems={mergedRadar}
+              isGoogleSignedIn={Boolean(firebaseUser)}
+              isGoogleAdmin={isGoogleAdmin}
+              googleEmail={firebaseUser?.email || null}
+              pairedDevices={pairedDevices}
+              onGoogleSignIn={handleGoogleSignIn}
+              onGoogleSignOut={() => signOutFirebase()}
+              onUpdateFeedback={handleUpdateFeedback}
+              onDeleteRecord={handleDeleteRecord}
+              onAddRadarIndicator={handleAddRadarIndicator}
+              onDeleteRadarIndicator={handleDeleteRadarIndicator}
+            />
+            <ReviewsSection defaultAuthorName={firebaseUser?.displayName} />
+          </>
         )}
 
         {activeTab === 'profile' && (
@@ -917,16 +946,27 @@ export default function App() {
         )}
       </main>
 
-      {/* Clean Minimal Footer */}
+      {/* Authentic Footer with Creator Credit & About the Builder Note */}
       <footer className="border-t border-white/10 bg-[#050914]">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 pt-4 pb-16 sm:py-4 sm:pr-44 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-          <div>
-            Veridex Shield · Zero-Storage Volatile RAM · Cyber Helpline:{' '}
-            <strong className="text-white">1930</strong> · Tele-MANAS:{' '}
-            <strong className="text-white">14416</strong>
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 pt-5 pb-20 sm:py-5 sm:pr-44 space-y-3 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              Veridex Shield · Private, in-memory checks · Cyber Helpline:{' '}
+              <strong className="text-white">1930</strong> · Tele-MANAS:{' '}
+              <strong className="text-white">14416</strong>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>Keep unedited originals &amp; SHA-256 hashes when filing reports</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-medium text-slate-200">Built by Preetam Babaleshwar</span>
+            </div>
           </div>
-          <div>
-            Preserve unedited original files alongside SHA-256 digests for Section 65B / BSA submissions.
+
+          <div className="border-t border-white/8 pt-3 text-[11px] sm:text-xs text-slate-400 leading-relaxed">
+            <span className="font-semibold text-slate-200">About the Builder:</span>{' '}
+            Veridex Shield was created by Preetam Babaleshwar to help everyday people and families
+            stay safe from digital blackmail, fake arrest calls, and online scams—giving anyone a
+            calm, honest first check and clear next steps before fear or urgency takes over.
           </div>
         </div>
       </footer>

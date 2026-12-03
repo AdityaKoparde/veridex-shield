@@ -32,7 +32,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'preetamsk17@gmail.com' ||
+        ('email' in request.auth.token && request.auth.token.email.lower() == 'preetamsk17@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -140,15 +140,20 @@ service cloud.firestore {
         (incoming().role == 'member' || isAdmin());
       allow update: if isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        incoming().uid == userId &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) ? incoming().createdAt == request.time : incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
           (
             isOwner(userId) &&
-            incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'updatedAt'])
+            (!('role' in existing()) || !(existing().role in ['member', 'admin']) ? incoming().role == 'member' : incoming().role == existing().role) &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'updatedAt']) ||
+              !existing().keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) ||
+              !existing().keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'preferredLanguage', 'createdAt', 'updatedAt'])
+            )
           )
         );
       allow delete: if isValidId(userId) && isAdmin();

@@ -233,21 +233,21 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">
-            Scan History, Evaluation &amp; Recovery Directory
+            History, Accuracy &amp; Help Directory
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Audit past scans, calibrate F1 metrics, manage Scam Radar, and sync Web + Android devices.
+            Look back at past checks, flag false alarms, read recovery guides, and sync your devices.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-[#0B132B] p-1">
           {(
             [
-              ['history', 'History & Radar'],
-              ['evaluation', 'Metrics & F1'],
-              ['qa', 'Self-Help Q&A'],
-              ['datasets', 'Datasets'],
-              ['sync', 'Cloud & Android'],
+              ['history', 'History & Scam List'],
+              ['evaluation', 'Accuracy & F1'],
+              ['qa', 'Help Guides (Q&A)'],
+              ['datasets', 'Reference Data'],
+              ['sync', 'Device Sync'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -274,10 +274,10 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-white">
-                  Analysis History &amp; Ground-Truth Feedback ({filteredRecords.length})
+                  Past Checks &amp; Your Feedback ({filteredRecords.length})
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Labels feed directly into the live 3×3 Confusion Matrix &amp; F1 score.
+                  Marking whether a result felt right or off updates the accuracy scores.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
@@ -307,7 +307,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                     type="text"
                     value={historySearch}
                     onChange={(e) => setHistorySearch(e.target.value)}
-                    placeholder="Filter by text, verdict, or hash..."
+                    placeholder="Filter by message, verdict, or hash..."
                     className="w-full rounded-xl hud-input pl-8 pr-3 py-1.5 text-xs"
                   />
                 </div>
@@ -318,10 +318,10 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
               <table className="w-full text-left text-xs">
                 <thead className="bg-white/5 text-slate-400">
                   <tr>
-                    <th className="px-3 py-2.5 font-medium">Channel &amp; Input Preview</th>
-                    <th className="px-3 py-2.5 font-medium">Predicted Verdict</th>
+                    <th className="px-3 py-2.5 font-medium">Source &amp; Message</th>
+                    <th className="px-3 py-2.5 font-medium">Verdict</th>
                     <th className="px-3 py-2.5 font-medium text-right">Score</th>
-                    <th className="px-3 py-2.5 font-medium">Ground Truth</th>
+                    <th className="px-3 py-2.5 font-medium">Your Feedback</th>
                     <th className="px-3 py-2.5 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
@@ -487,10 +487,10 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
           <section className="hud-card rounded-2xl p-5 space-y-4">
             <div>
               <h2 className="text-sm font-bold text-white">
-                Crowdsourced Scam Radar ({radarItems.length} verified indicators)
+                Community Scam Watchlist ({radarItems.length} confirmed entries)
               </h2>
               <p className="text-xs text-slate-400">
-                Matching indicators auto-flag threats in volatile memory before external API calls.
+                Known scam links, UPI IDs, and phone numbers are flagged right away before any outside checks run.
               </p>
             </div>
 
@@ -830,10 +830,10 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <section className="hud-card rounded-2xl p-5 space-y-3">
               <h2 className="text-sm font-bold text-white">
-                Identity Theft, CIBIL Credit Freeze &amp; Aadhaar Lock
+                Identity Theft, Credit Lock &amp; Aadhaar Safety
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Place credit alerts and lock Aadhaar biometrics if PAN/Aadhaar KYC details were leaked.
+                Lock your Aadhaar biometrics and set up credit alerts if your PAN or Aadhaar details were shared.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 {[
@@ -858,10 +858,10 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
 
             <section className="hud-card rounded-2xl p-5 space-y-3">
               <h2 className="text-sm font-bold text-white">
-                Statutory Legal Aid &amp; Crisis Counselling
+                Free Legal Aid &amp; Crisis Support
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Free legal representation via NALSA (15100), e-Courts, and 24×7 Tele-MANAS support.
+                Reach out for free legal help via NALSA (15100), check e-Courts cases, or talk calmly anytime via Tele-MANAS.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 <a
@@ -947,11 +947,11 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                 <Smartphone className="w-5 h-5 text-[#00F0FF]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-white">Google OAuth Cross-Device Sync</h2>
+                <h2 className="text-sm font-bold text-white">Sync Across Your Devices</h2>
                 <p className="text-xs text-slate-400">
                   {isGoogleSignedIn
                     ? `Signed in as ${googleEmail} · Syncing across Web & Android`
-                    : 'Sign in with Google to synchronize history and Scam Radar across devices.'}
+                    : 'Sign in with Google if you want to keep your scan history synced across devices.'}
                 </p>
               </div>
             </div>

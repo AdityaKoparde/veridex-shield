@@ -6,6 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { createClient, type Client as LibsqlClient } from '@libsql/client';
 import {
   buildDeterministicChatReply,
   extractChatActionPills,
@@ -13,6 +14,12 @@ import {
   isOffScopeChatQuery,
   type LatestScanContext,
 } from './src/utils/chatSupport';
+import {
+  isValidReviewCategory,
+  validateReviewPayload,
+  type ReviewSummary,
+  type UserReview,
+} from './src/utils/reviews';
 import type { SupportedLanguage } from './src/data/veridexData';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -326,7 +333,7 @@ async function checkGoogleSafeBrowsing(urls: string[]): Promise<{ checked: boole
     return {
       checked: false,
       flaggedUrls: [],
-      status: key ? 'No URLs in payload' : 'Heuristic URL parser active (Safe Browsing key optional)',
+      status: key ? 'No URLs in payload' : 'Heuristic URL parser active (Web Phish Shield optional)',
     };
   }
   try {
@@ -345,17 +352,17 @@ async function checkGoogleSafeBrowsing(urls: string[]): Promise<{ checked: boole
       }),
     });
     if (!resp.ok) {
-      return { checked: false, flaggedUrls: [], status: `Safe Browsing returned HTTP ${resp.status}; fallback active` };
+      return { checked: false, flaggedUrls: [], status: `Web Phish Shield returned HTTP ${resp.status}; fallback active` };
     }
     const json = (await resp.json()) as { matches?: Array<{ threat?: { url?: string } }> };
     const flagged = (json.matches || []).map((m) => m.threat?.url).filter((v): v is string => Boolean(v));
     return {
       checked: true,
       flaggedUrls: flagged,
-      status: flagged.length > 0 ? `Flagged ${flagged.length} unsafe URL(s)` : 'Verified clean against Google Safe Browsing',
+      status: flagged.length > 0 ? `Flagged ${flagged.length} unsafe URL(s)` : 'Verified clean against Web Phish Shield',
     };
   } catch {
-    return { checked: false, flaggedUrls: [], status: 'Safe Browsing request timed out; deterministic fallback active' };
+    return { checked: false, flaggedUrls: [], status: 'Web Phish Shield request timed out; deterministic fallback active' };
   }
 }
 
@@ -383,7 +390,7 @@ async function checkVirusTotal(
       totalEngines: 0,
       flaggedUrls: [],
       fileFlagged: false,
-      status: 'Deterministic APK/URL rules active (VirusTotal key optional)',
+      status: 'Deterministic APK/URL rules active (APK & File Sandbox optional)',
     };
   }
   if (!validSha && safeUrls.length === 0) {
@@ -394,7 +401,7 @@ async function checkVirusTotal(
       totalEngines: 0,
       flaggedUrls: [],
       fileFlagged: false,
-      status: 'VirusTotal ready (no URL or binary hash in payload)',
+      status: 'APK & File Sandbox ready (no URL or binary hash in payload)',
     };
   }
 
@@ -458,10 +465,10 @@ async function checkVirusTotal(
     }
 
     const status = !checkedAny
-      ? 'URL/hash queued on VirusTotal (unseen sample)'
+      ? 'URL/hash queued on APK & File Sandbox (unseen sample)'
       : maliciousCount > 0 || suspiciousCount > 0
-        ? `VirusTotal flagged ${maliciousCount} malicious / ${suspiciousCount} suspicious engine hits`
-        : `Verified across ${totalEngines || 'active'} VirusTotal engines (0 detections)`;
+        ? `APK & File Sandbox flagged ${maliciousCount} malicious / ${suspiciousCount} suspicious hits`
+        : `Verified across ${totalEngines || 'active'} sandbox engines (0 detections)`;
 
     return { checked: checkedAny, maliciousCount, suspiciousCount, totalEngines, flaggedUrls, fileFlagged, status };
   } catch {
@@ -472,14 +479,14 @@ async function checkVirusTotal(
       totalEngines: 0,
       flaggedUrls: [],
       fileFlagged: false,
-      status: 'VirusTotal request failed; deterministic fallback active',
+      status: 'APK & File Sandbox request failed; deterministic fallback active',
     };
   }
 }
 
 async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
   checked: boolean;
-  provider: 'WhoisXML' | 'IP2WHOIS' | 'RDAP' | 'Heuristic';
+  provider: 'Domain Age Radar' | 'Domain Fallback Engine' | 'ICANN RDAP' | 'Heuristic';
   domain: string | null;
   domainAgeDays: number | null;
   isFreshDomain: boolean;
@@ -555,7 +562,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
           const isFresh = ageDays !== null && ageDays < 30;
           return {
             checked: true,
-            provider: 'WhoisXML',
+            provider: 'Domain Age Radar',
             domain,
             domainAgeDays: ageDays,
             isFreshDomain: isFresh,
@@ -563,20 +570,20 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
             registrarName,
             abuseEmail,
             status: isFresh
-              ? `Fresh domain alert (${ageDays} days old via WhoisXML)`
+              ? `Fresh domain alert (${ageDays} days old via Domain Age Radar)`
               : ageDays !== null
-                ? `Domain age ${ageDays} days verified via WhoisXML`
-                : `Registrar verified via WhoisXML`,
+                ? `Domain age ${ageDays} days verified via Domain Age Radar`
+                : `Registrar verified via Domain Age Radar`,
           };
         }
         providerNote = json.ErrorMessage?.msg
-          ? `WhoisXML notice: ${String(json.ErrorMessage.msg).slice(0, 60)}`
-          : 'WhoisXML returned no creation record';
+          ? `Domain Age Radar notice: ${String(json.ErrorMessage.msg).slice(0, 60)}`
+          : 'Domain Age Radar returned no creation record';
       } else {
-        providerNote = `WhoisXML HTTP ${resp.status}`;
+        providerNote = `Domain Age Radar HTTP ${resp.status}`;
       }
     } catch {
-      providerNote = 'WhoisXML request timed out';
+      providerNote = 'Domain Age Radar request timed out';
     }
   }
 
@@ -608,7 +615,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
             json.registrar?.email || json.registrant?.email || json.admin?.email || null;
           return {
             checked: true,
-            provider: 'IP2WHOIS',
+            provider: 'Domain Fallback Engine',
             domain,
             domainAgeDays: ageDays,
             isFreshDomain: isFresh,
@@ -616,22 +623,22 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
             registrarName,
             abuseEmail,
             status: isFresh
-              ? `Fresh domain alert (${ageDays} days old via IP2WHOIS fallback)`
-              : `Domain age ${ageDays ?? 'unknown'} days verified via IP2WHOIS`,
+              ? `Fresh domain alert (${ageDays} days old via Domain Fallback Engine)`
+              : `Domain age ${ageDays ?? 'unknown'} days verified via Domain Fallback Engine`,
           };
         }
         providerNote = providerNote
-          ? `${providerNote}; IP2WHOIS unavailable`
-          : 'IP2WHOIS returned error';
+          ? `${providerNote}; Domain Fallback Engine unavailable`
+          : 'Domain Fallback Engine returned error';
       } else {
         providerNote = providerNote
-          ? `${providerNote}; IP2WHOIS HTTP ${resp.status}`
-          : `IP2WHOIS HTTP ${resp.status}`;
+          ? `${providerNote}; Domain Fallback Engine HTTP ${resp.status}`
+          : `Domain Fallback Engine HTTP ${resp.status}`;
       }
     } catch {
       providerNote = providerNote
-        ? `${providerNote}; IP2WHOIS timed out`
-        : 'IP2WHOIS timed out';
+        ? `${providerNote}; Domain Fallback Engine timed out`
+        : 'Domain Fallback Engine timed out';
     }
   }
 
@@ -686,7 +693,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
       if (created || registrarName || abuseEmail) {
         return {
           checked: true,
-          provider: 'RDAP',
+          provider: 'ICANN RDAP',
           domain,
           domainAgeDays: ageDays,
           isFreshDomain: isFresh,
@@ -716,7 +723,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
     abuseEmail: null,
     status: providerNote
       ? `WHOIS heuristic active (${providerNote}; local registrar draft ready)`
-      : 'WHOIS heuristic active (WhoisXML / IP2WHOIS keys optional)',
+      : 'WHOIS heuristic active (external domain intelligence optional)',
   };
 }
 
@@ -738,7 +745,7 @@ async function checkHiveAi(
       deepfakeScore: null,
       flagged: false,
       matchedClasses: [],
-      status: key ? 'No media file attached' : 'Hive AI ready when HIVE_API_KEY & media provided',
+      status: key ? 'No media file attached' : 'Deepfake Vision Core ready when media provided',
     };
   }
   if (!key) {
@@ -747,7 +754,7 @@ async function checkHiveAi(
       deepfakeScore: null,
       flagged: false,
       matchedClasses: [],
-      status: 'Hive AI skipped (HIVE_API_KEY optional)',
+      status: 'Deepfake Vision Core skipped (optional)',
     };
   }
   try {
@@ -769,7 +776,7 @@ async function checkHiveAi(
         deepfakeScore: null,
         flagged: false,
         matchedClasses: [],
-        status: `Hive AI returned HTTP ${resp.status}; fallback active`,
+        status: `Deepfake Vision Core returned HTTP ${resp.status}; fallback active`,
       };
     }
     const json = (await resp.json()) as {
@@ -810,8 +817,8 @@ async function checkHiveAi(
       flagged,
       matchedClasses,
       status: flagged
-        ? `Hive AI flagged synthetic/deepfake media (${topSynthetic}%)`
-        : `Hive AI inspected media (synthetic confidence ${topSynthetic}%)`,
+        ? `Deepfake Vision Core flagged synthetic/deepfake media (${topSynthetic}%)`
+        : `Deepfake Vision Core inspected media (synthetic confidence ${topSynthetic}%)`,
     };
   } catch {
     return {
@@ -819,7 +826,7 @@ async function checkHiveAi(
       deepfakeScore: null,
       flagged: false,
       matchedClasses: [],
-      status: 'Hive AI request timed out; multimodal/heuristic fallback active',
+      status: 'Deepfake Vision Core request timed out; multimodal/heuristic fallback active',
     };
   }
 }
@@ -842,7 +849,7 @@ async function checkRealityDefender(
       deepfakeScore: null,
       verdictStatus: null,
       flagged: false,
-      status: key ? 'No media file attached' : 'Reality Defender ready when key & media provided',
+      status: key ? 'No media file attached' : 'Voice & Audio Guard ready when media provided',
     };
   }
   if (!key) {
@@ -851,7 +858,7 @@ async function checkRealityDefender(
       deepfakeScore: null,
       verdictStatus: null,
       flagged: false,
-      status: 'Reality Defender skipped (REALITY_DEFENDER_API_KEY optional)',
+      status: 'Voice & Audio Guard skipped (optional)',
     };
   }
   try {
@@ -871,7 +878,7 @@ async function checkRealityDefender(
         deepfakeScore: null,
         verdictStatus: null,
         flagged: false,
-        status: `Reality Defender returned HTTP ${presignResp.status}; fallback active`,
+        status: `Voice & Audio Guard returned HTTP ${presignResp.status}; fallback active`,
       };
     }
     const presignJson = (await presignResp.json()) as {
@@ -887,7 +894,7 @@ async function checkRealityDefender(
         deepfakeScore: null,
         verdictStatus: null,
         flagged: false,
-        status: 'Reality Defender presigned upload unavailable; fallback active',
+        status: 'Voice & Audio Guard upload unavailable; fallback active',
       };
     }
 
@@ -926,7 +933,7 @@ async function checkRealityDefender(
           deepfakeScore: pct,
           verdictStatus: st,
           flagged,
-          status: `Reality Defender verdict: ${st}${pct !== null ? ` (${pct}%)` : ''}`,
+          status: `Voice & Audio Guard verdict: ${st}${pct !== null ? ` (${pct}%)` : ''}`,
         };
       }
     }
@@ -936,7 +943,7 @@ async function checkRealityDefender(
       deepfakeScore: null,
       verdictStatus: 'PROCESSING',
       flagged: false,
-      status: 'Reality Defender scan submitted (async analysis in progress)',
+      status: 'Voice & Audio Guard scan submitted (async analysis in progress)',
     };
   } catch {
     return {
@@ -944,7 +951,7 @@ async function checkRealityDefender(
       deepfakeScore: null,
       verdictStatus: null,
       flagged: false,
-      status: 'Reality Defender request timed out; fallback active',
+      status: 'Voice & Audio Guard request timed out; fallback active',
     };
   }
 }
@@ -1003,34 +1010,50 @@ async function generateAnalyzeWithRetryAndFallback(
     },
   };
 
-  const runModel = (model: string, thinkingLevel: ThinkingLevel) =>
-    ai.models.generateContent({
-      model,
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel },
-        systemInstruction:
-          'You are Veridex Threat Intelligence Engine. Understand ANY world language or mixed transliterated script (English, Kannada/Kanglish, Hindi/Hinglish, Tamil/Tanglish, Telugu, Marathi, Bengali, Spanish, Arabic, etc.), extract exact verbatim risky substrings from the original text, never fabricate evidence, and return strict JSON.',
-        responseMimeType: 'application/json',
-        responseSchema: schema,
-      },
-    });
+  const runWithTimeout = async (
+    model: string,
+    thinkingLevel: ThinkingLevel,
+    timeoutMs: number
+  ) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel },
+            systemInstruction:
+              'You are Veridex Threat Intelligence Engine. Understand ANY world language or mixed transliterated script (English, Kannada/Kanglish, Hindi/Hinglish, Tamil/Tanglish, Telugu, Marathi, Bengali, Spanish, Arabic, etc.), extract exact verbatim risky substrings from the original text, never fabricate evidence, and return strict JSON.',
+            responseMimeType: 'application/json',
+            responseSchema: schema,
+          },
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`503 AI request timed out after ${timeoutMs}ms`)),
+            timeoutMs
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   let retried = false;
   try {
-    const response = await runModel('gemini-4-hydrogen', ThinkingLevel.LOW);
+    const response = await runWithTimeout('gemini-4-hydrogen', ThinkingLevel.LOW, 6500);
     return { response, modelUsed: 'gemini-4-hydrogen', retried, usedFallbackModel: false };
   } catch (err) {
     if (!isTransientAiError(err)) throw err;
     retried = true;
-    await sleep(500);
+    await sleep(300);
     try {
-      const response = await runModel('gemini-4-hydrogen', ThinkingLevel.LOW);
-      return { response, modelUsed: 'gemini-4-hydrogen', retried, usedFallbackModel: false };
-    } catch (retryErr) {
-      if (!isTransientAiError(retryErr)) throw retryErr;
-      const response = await runModel('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+      const response = await runWithTimeout('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL, 4500);
       return { response, modelUsed: 'gemini-3.1-flash-lite', retried, usedFallbackModel: true };
+    } catch (retryErr) {
+      throw retryErr;
     }
   }
 }
@@ -1150,6 +1173,86 @@ async function startServer() {
   const generalApiLimiter = createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: 'api' });
   const aiApiLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'ai' });
   const authApiLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: 'auth' });
+  const reviewWriteLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: 'reviews_write' });
+
+  function isValidLibsqlUrl(rawUrl: string | null): rawUrl is string {
+    if (!rawUrl) return false;
+    if (rawUrl.startsWith('file:')) return rawUrl.length > 5;
+    try {
+      const parsed = new URL(rawUrl);
+      return ['libsql:', 'https:', 'http:', 'ws:', 'wss:'].includes(parsed.protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  let reviewsDbClient: LibsqlClient | null = null;
+  let reviewsSchemaReady: Promise<void> | null = null;
+
+  const getReviewsDb = async (): Promise<LibsqlClient> => {
+    if (!reviewsDbClient) {
+      const tursoUrl = getEnvSecret('TURSO_DATABASE_URL');
+      const tursoToken = getEnvSecret('TURSO_AUTH_TOKEN');
+      if (isValidLibsqlUrl(tursoUrl)) {
+        reviewsDbClient = createClient({
+          url: tursoUrl,
+          ...(tursoToken ? { authToken: tursoToken } : {}),
+        });
+      } else {
+        if (tursoUrl) {
+          console.warn('TURSO_DATABASE_URL does not use a valid libsql/https URL scheme; using local libSQL reviews store.');
+        }
+        ensureDataDir();
+        reviewsDbClient = createClient({
+          url: `file:${path.join(DATA_DIR, 'reviews.db')}`,
+        });
+      }
+    }
+
+    if (!reviewsSchemaReady) {
+      reviewsSchemaReady = (async () => {
+        await reviewsDbClient!.execute(`
+          CREATE TABLE IF NOT EXISTS reviews (
+            id TEXT PRIMARY KEY,
+            author_name TEXT NOT NULL,
+            rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+            category TEXT NOT NULL,
+            comment TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          )
+        `);
+        await reviewsDbClient!.execute(
+          `CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC)`
+        );
+      })().catch((err) => {
+        reviewsSchemaReady = null;
+        reviewsDbClient = null;
+        throw err;
+      });
+    }
+
+    await reviewsSchemaReady;
+    return reviewsDbClient;
+  };
+
+  const fetchReviewSummary = async (db: LibsqlClient): Promise<ReviewSummary> => {
+    const agg = await db.execute(
+      `SELECT COUNT(*) AS total_count, COALESCE(AVG(rating), 0) AS avg_rating FROM reviews`
+    );
+    const row = agg.rows[0] as Record<string, unknown> | undefined;
+    const totalCount = Number(row?.total_count ?? 0);
+    const avgRaw = Number(row?.avg_rating ?? 0);
+    return {
+      totalCount: Number.isFinite(totalCount) ? totalCount : 0,
+      averageRating:
+        Number.isFinite(avgRaw) && totalCount > 0 ? Math.round(avgRaw * 10) / 10 : 0,
+    };
+  };
+
+  // Eagerly initialize reviews table at server startup when reachable
+  getReviewsDb().catch((err) => {
+    console.warn('Reviews DB initialization deferred until first request:', err instanceof Error ? err.name : 'unavailable');
+  });
 
   app.use('/api', generalApiLimiter);
   app.use(express.json({ limit: '16mb' }));
@@ -1158,54 +1261,126 @@ async function startServer() {
     res.json({ ok: true, service: 'veridex-shield', timestamp: new Date().toISOString() });
   });
 
+  app.get('/api/reviews', async (_req, res) => {
+    try {
+      const db = await getReviewsDb();
+      const [listRes, summary] = await Promise.all([
+        db.execute({
+          sql: `SELECT id, author_name, rating, category, comment, created_at
+                FROM reviews
+                ORDER BY created_at DESC
+                LIMIT ?`,
+          args: [50],
+        }),
+        fetchReviewSummary(db),
+      ]);
+
+      const reviews: UserReview[] = listRes.rows.map((rawRow) => {
+        const r = rawRow as Record<string, unknown>;
+        const cat = isValidReviewCategory(r.category) ? r.category : 'Overall Experience';
+        const ratingNum = Number(r.rating);
+        return {
+          id: String(r.id ?? ''),
+          authorName: String(r.author_name ?? 'Anonymous'),
+          rating: Number.isInteger(ratingNum) ? Math.max(1, Math.min(5, ratingNum)) : 5,
+          category: cat,
+          comment: String(r.comment ?? ''),
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      });
+
+      res.json({ reviews, summary });
+    } catch {
+      res.status(500).json({ error: 'Unable to load community reviews right now.' });
+    }
+  });
+
+  app.post('/api/reviews', reviewWriteLimiter, async (req, res) => {
+    const validated = validateReviewPayload(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    try {
+      const db = await getReviewsDb();
+      const review: UserReview = {
+        id: `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+        authorName: validated.data.authorName,
+        rating: validated.data.rating,
+        category: validated.data.category,
+        comment: validated.data.comment,
+        createdAt: new Date().toISOString(),
+      };
+
+      await db.execute({
+        sql: `INSERT INTO reviews (id, author_name, rating, category, comment, created_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [
+          review.id,
+          review.authorName,
+          review.rating,
+          review.category,
+          review.comment,
+          review.createdAt,
+        ],
+      });
+
+      const summary = await fetchReviewSummary(db);
+      res.status(201).json({ review, summary });
+    } catch {
+      res.status(500).json({ error: 'Unable to save your review right now. Please try again.' });
+    }
+  });
+
   app.get('/api/threat-status', (_req, res) => {
     res.json({
       engines: [
         {
           id: 'hive_ai',
-          name: 'Hive AI',
+          name: 'Deepfake Vision Core',
           role: 'Deepfake & Synthetic Media',
           configured: Boolean(getEnvSecret('HIVE_API_KEY')),
         },
         {
           id: 'reality_defender',
-          name: 'Reality Defender',
+          name: 'Voice & Audio Guard',
           role: 'Voice Clone & Media Forensics',
           configured: Boolean(getEnvSecret('REALITY_DEFENDER_API_KEY')),
         },
         {
           id: 'safe_browsing',
-          name: 'Google Safe Browsing',
+          name: 'Web Phish Shield',
           role: 'Phishing & Malware URLs',
           configured: Boolean(getEnvSecret('GOOGLE_SAFE_BROWSING_API_KEY')),
         },
         {
           id: 'virustotal',
-          name: 'VirusTotal v3',
+          name: 'APK & File Sandbox',
           role: '.APK & Multi-Engine URL Scan',
           configured: Boolean(getEnvSecret('VIRUSTOTAL_API_KEY')),
         },
         {
           id: 'whois_xml',
-          name: 'WhoisXML',
+          name: 'Domain Age Radar',
           role: 'Domain Age & Abuse Email',
           configured: Boolean(getEnvSecret('WHOIS_API_KEY')),
         },
         {
           id: 'ip2whois',
-          name: 'IP2WHOIS',
-          role: 'WHOIS Automatic Fallback',
+          name: 'Domain Fallback Engine',
+          role: 'Domain Lookup Fallback',
           configured: Boolean(getEnvSecret('IP2WHOIS_API_KEY')),
         },
         {
           id: 'gemini_ai',
-          name: 'Gemini AI',
+          name: 'Veridex Neural AI',
           role: 'Multilingual Semantic Triage',
           configured: Boolean(getEnvSecret('GEMINI_API_KEY')),
         },
         {
           id: 'deterministic_nlp',
-          name: 'Multilingual NLP',
+          name: 'Multilingual Rules Engine',
           role: 'Offline Rules & Scam Radar',
           configured: true,
         },
@@ -1349,7 +1524,7 @@ async function startServer() {
         scamRadarMatches,
         aiStatus: 'fallback',
         modelUsed: null,
-        aiStatusNote: 'Threat APIs + Multilingual Deterministic Engine active (Gemini optional).',
+        aiStatusNote: 'Threat Engines + Multilingual Deterministic Engine active.',
         safeBrowsing,
         virusTotal,
         whois,
@@ -1391,16 +1566,16 @@ Instructions:
 4. Write summary (2 sentences) and recommendedFirstAction in ${targetUiLang}.`,
       });
 
-      const { response, modelUsed, usedFallbackModel } = await generateAnalyzeWithRetryAndFallback(ai, parts);
+      const { response, usedFallbackModel } = await generateAnalyzeWithRetryAndFallback(ai, parts);
       const parsed = JSON.parse((response.text || '{}').trim());
       res.json({
         scamRadarCacheHit: false,
         scamRadarMatches,
         aiStatus: 'active',
-        modelUsed,
+        modelUsed: null,
         aiStatusNote: usedFallbackModel
-          ? `Verified by Gemini Flash-Lite fallback (${modelUsed}) + Threat APIs + Deterministic Rules`
-          : `Verified by Gemini Threat Intelligence (${modelUsed}) + Threat APIs + Deterministic Rules`,
+          ? 'Verified by Veridex Neural AI (Fast Core) + Threat Engines + Deterministic Rules'
+          : 'Verified by Veridex Neural AI + Threat Engines + Deterministic Rules',
         safeBrowsing,
         virusTotal,
         whois,

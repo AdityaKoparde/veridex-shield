@@ -61,7 +61,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#FF2E63]">
               <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Emergency Containment · Golden Hour</span>
+              <span>Emergency Help · Act Within the First Hour</span>
             </div>
             <h2 id="panic-mode-heading" className="text-lg sm:text-2xl font-bold text-white">
               {script.headline}
@@ -107,7 +107,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
             ) : (
               <Volume2 className="w-4 h-4" aria-hidden="true" />
             )}
-            {speaking ? 'Stop Calm Voice' : 'Listen Calmly'}
+            {speaking ? 'Stop Calm Voice' : 'Read Steps Calmly'}
           </button>
         </div>
 
