@@ -44,6 +44,7 @@ import {
 } from './components/HistoryEvaluationResearchView';
 import { ProfileView } from './components/ProfileView';
 import { ReviewsSection } from './components/ReviewsSection';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 type PrimaryTab = 'analyzer' | 'social' | 'matrix' | 'pipeline3d' | 'history' | 'profile';
 
@@ -667,9 +668,12 @@ export default function App() {
                 {label}
               </button>
             ))}
+            <span className="sm:hidden ml-auto">
+              <PWAInstallButton variant="header" alwaysShowLabel />
+            </span>
           </nav>
 
-          {/* Right Utilities: Language Switcher + Engines Popover Pill + Panic Mode */}
+          {/* Right Utilities: Install App + Language Switcher + Engines Popover Pill + Panic Mode */}
           <div className="order-2 lg:order-3 flex items-center gap-1 sm:gap-2 shrink-0">
             {!isOnline && (
               <span
@@ -680,6 +684,10 @@ export default function App() {
                 <span className="hidden sm:inline">Offline</span>
               </span>
             )}
+
+            <span className="hidden sm:inline-flex">
+              <PWAInstallButton variant="header" />
+            </span>
 
             <select
               aria-label="Interface Language"

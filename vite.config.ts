@@ -12,14 +12,15 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        manifestFilename: 'manifest.json',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Veridex Shield — Cyber-Defense & Recovery Hub',
+          name: 'Veridex Shield',
           short_name: 'Veridex',
-          description: 'AI Scam Detection, Cyber-Defense & Self-Resolution Hub with Detect -> Certify -> Contain -> Escalate pipeline.',
-          theme_color: '#0F172A',
-          background_color: '#F8FAFC',
+          description: 'Check suspicious messages, links, calls, and files calmly — with step-by-step recovery help.',
+          theme_color: '#060B19',
+          background_color: '#060B19',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -45,6 +46,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          navigateFallbackDenylist: [/^\/api\//],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
