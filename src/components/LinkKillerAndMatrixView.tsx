@@ -31,6 +31,7 @@ import {
   buildRegistrarAbuseEmail,
 } from '../utils/forensics';
 import { sanitizePlainInput, sanitizeSafeHref } from '../utils/urlSanitizer';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface WhoisLookupResult {
   checked: boolean;
@@ -82,6 +83,7 @@ const UPI_AUTOPAY_GUIDES: Record<'gpay' | 'phonepe' | 'paytm', { label: string; 
 export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
   initialStep = 1,
 }) => {
+  const { t } = useLanguage();
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(initialStep);
   const [selectedTier, setSelectedTier] = useState<ViralReferralTier['id']>('before_caught');
   const [suspiciousUrl, setSuspiciousUrl] = useState('https://bviac.buzz/LCZvU/in-en?11122797&s=wa');
@@ -241,17 +243,15 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
       {/* Header + 3-Step Wizard Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white">Link Inspector &amp; Bank Freeze Helper</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Check how old a sketchy website is, stop viral forwards, and draft urgent bank freeze emails.
-          </p>
+          <h1 className="text-xl sm:text-2xl font-bold text-white">{t('matrix.title')}</h1>
+          <p className="text-xs text-slate-400 mt-1">{t('matrix.subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B132B] p-1">
           {[
-            { step: 1 as const, label: '1. Check a Link', icon: Link2 },
-            { step: 2 as const, label: '2. Receipt Scan & Bank Freeze', icon: Landmark },
-            { step: 3 as const, label: '3. Scam Playbooks', icon: Layers },
+            { step: 1 as const, label: t('matrix.step1'), icon: Link2 },
+            { step: 2 as const, label: t('matrix.step2'), icon: Landmark },
+            { step: 3 as const, label: t('matrix.step3'), icon: Layers },
           ].map(({ step, label, icon: Icon }) => (
             <button
               key={step}
@@ -278,7 +278,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
               <div className="flex-1 min-w-0">
                 <label htmlFor="link-killer-url" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Suspicious Link or Website
+                  {t('matrix.urlLabel')}
                 </label>
                 <input
                   id="link-killer-url"
@@ -295,7 +295,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#00F0FF] px-4 py-2.5 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <Globe className="w-4 h-4" aria-hidden="true" />
-                {whoisLoading ? 'Looking up domain...' : 'Check Domain Age & Abuse Contact'}
+                {whoisLoading ? t('matrix.whoisChecking') : t('matrix.whoisCta')}
               </button>
             </div>
 
@@ -492,7 +492,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                 onClick={() => setWizardStep(2)}
                 className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-semibold text-white hover:border-[#00F0FF]/50 hover:text-[#00F0FF]"
               >
-                Next: Step 2 · OCR &amp; Bank Freeze Email →
+                {t('matrix.nextStep2')}
               </button>
             </aside>
           </div>
@@ -505,15 +505,13 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
             <div>
               <h2 className="text-base sm:text-lg font-bold text-white">
-                Payment Screenshot Reader &amp; Bank Freeze Draft
+                {t('matrix.ocrTitle')}
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Upload a UPI or bank screenshot to pull out the 12-digit UTR, amount, and ID into an urgent freeze email.
-              </p>
+              <p className="text-xs text-slate-400 mt-0.5">{t('matrix.ocrSubtitle')}</p>
             </div>
             <label className="inline-flex items-center gap-2 rounded-xl bg-[#00F0FF] px-4 py-2.5 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] cursor-pointer whitespace-nowrap">
               <Upload className="w-4 h-4" aria-hidden="true" />
-              <span>{ocrLoading ? 'Reading screenshot...' : 'Upload Payment Screenshot'}</span>
+              <span>{ocrLoading ? t('matrix.ocrReading') : t('matrix.ocrUpload')}</span>
               <input type="file" accept="image/*" onChange={handleOcrUpload} className="sr-only" />
             </label>
           </div>
@@ -635,7 +633,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                       letterMode === 'bank' ? 'bg-[#00F0FF] text-[#060B19]' : 'text-slate-300'
                     }`}
                   >
-                    RBI Bank Freeze Email
+                    {t('matrix.bankEmailTab')}
                   </button>
                   <button
                     type="button"
@@ -644,7 +642,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                       letterMode === 'chargeback' ? 'bg-[#00F0FF] text-[#060B19]' : 'text-slate-300'
                     }`}
                   >
-                    Card Chargeback
+                    {t('matrix.chargebackTab')}
                   </button>
                 </div>
 
@@ -655,7 +653,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                       className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF2E63] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#e11d52]"
                     >
                       <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                      Open Mailto Draft
+                      {t('matrix.openMailto')}
                     </a>
                   )}
                   <button
@@ -669,7 +667,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-white hover:border-[#00F0FF]/50"
                   >
                     <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    {copiedId === 'dispute-draft' ? 'Copied' : 'Copy Draft'}
+                    {copiedId === 'dispute-draft' ? t('matrix.copied') : t('matrix.copyDraft')}
                   </button>
                 </div>
               </div>

@@ -156,7 +156,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
       match /devices/{deviceId} {
         allow get: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isAdmin());

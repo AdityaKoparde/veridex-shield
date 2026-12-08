@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { generateStoryAlertPng } from '../utils/forensics';
 import { sanitizePlainInput, sanitizeSafeHref } from '../utils/urlSanitizer';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface SocialShieldViewProps {
   onGoToAnalyzer: () => void;
@@ -49,6 +50,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
   onGoToAnalyzer,
   onGoToBankFreeze,
 }) => {
+  const { t } = useLanguage();
   const [situation, setSituation] = useState<'cloned' | 'hacked'>('cloned');
   const [platform, setPlatform] = useState<SocialPlatform>('Instagram');
   const [fakeHandle, setFakeHandle] = useState('@fake_profile_id');
@@ -72,10 +74,8 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
       {/* Header & Situation Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white">Social Account Recovery</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Practical steps to take back hacked accounts or get fake profiles removed.
-          </p>
+          <h1 className="text-xl sm:text-2xl font-bold text-white">{t('social.title')}</h1>
+          <p className="text-xs text-slate-400 mt-1">{t('social.subtitle')}</p>
         </div>
 
         <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0B132B] p-1">
@@ -89,7 +89,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
             }`}
           >
             <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-            Fake / Cloned Account
+            {t('social.tabCloned')}
           </button>
           <button
             type="button"
@@ -101,7 +101,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
             }`}
           >
             <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
-            Hacked / WhatsApp Hijack
+            {t('social.tabHacked')}
           </button>
         </div>
       </div>
@@ -112,19 +112,17 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
           <section className="hud-card rounded-2xl p-5 flex flex-col justify-between gap-4">
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-bold text-[#00F0FF]">STEP 1</span>
+                <span className="text-xs font-mono font-bold text-[#00F0FF]">{t('social.step1Label')}</span>
                 <Megaphone className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">Warn Friends Right Away</h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  Let people know before anyone sends UPI money thinking the fake profile is you.
-                </p>
+                <h2 className="text-base font-bold text-white">{t('social.step1Title')}</h2>
+                <p className="text-xs text-slate-400 mt-1">{t('social.step1Desc')}</p>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="block text-[11px] text-slate-400">
-                  Platform
+                  {t('social.platform')}
                   <select
                     value={platform}
                     onChange={(e) => setPlatform(e.target.value as SocialPlatform)}
@@ -140,7 +138,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                   </select>
                 </label>
                 <label className="block text-[11px] text-slate-400">
-                  Fake Handle
+                  {t('social.fakeHandle')}
                   <input
                     type="text"
                     value={fakeHandle}
@@ -156,7 +154,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                   onClick={() => setStoryPreviewUrl(generateStoryAlertPng(fakeHandle, platform))}
                   className="rounded-lg bg-[#00F0FF] px-3.5 py-2 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] transition-colors"
                 >
-                  Generate Story Alert Card
+                  {t('social.generateStory')}
                 </button>
                 {storyPreviewUrl && (
                   <a
@@ -165,7 +163,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-white hover:border-[#00F0FF]/50"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    Download PNG
+                    {t('social.downloadPng')}
                   </a>
                 )}
               </div>
@@ -178,7 +176,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                     className="w-12 h-20 object-cover rounded border border-white/15"
                   />
                   <span className="text-[11px] text-slate-300">
-                    1080×1920 warning card ready for Instagram / WhatsApp Status.
+                    {t('social.storyNote')}
                   </span>
                 </div>
               )}
@@ -194,7 +192,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
               ) : (
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              {copiedId === 'wa-broadcast' ? 'Copied Broadcast Warning' : 'Copy WhatsApp Broadcast Warning'}
+              {copiedId === 'wa-broadcast' ? t('social.copiedWa') : t('social.copyWa')}
             </button>
           </section>
 
@@ -202,14 +200,12 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
           <section className="hud-card rounded-2xl p-5 flex flex-col justify-between gap-4">
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-bold text-[#00F0FF]">STEP 2</span>
+                <span className="text-xs font-mono font-bold text-[#00F0FF]">{t('social.step2Label')}</span>
                 <FileCheck2 className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">Report &amp; Request Removal</h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  Use the platform’s official report links—these work even if the scammer blocked you.
-                </p>
+                <h2 className="text-base font-bold text-white">{t('social.step2Title')}</h2>
+                <p className="text-xs text-slate-400 mt-1">{t('social.step2Desc')}</p>
               </div>
 
               <div className="space-y-2.5">
@@ -229,9 +225,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                   className="w-full inline-flex items-center justify-between rounded-xl border border-white/12 bg-[#060B19]/60 px-3.5 py-2.5 text-xs font-medium text-slate-200 hover:border-[#00F0FF]/40"
                 >
                   <span>
-                    {copiedId === 'mass-report'
-                      ? 'Copied 3-Tap Friend Guide'
-                      : 'Copy 3-Tap Friend Mass-Report Guide'}
+                    {copiedId === 'mass-report' ? t('social.copiedMass') : t('social.copyMass')}
                   </span>
                   <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 </button>
@@ -243,7 +237,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
               onClick={onGoToAnalyzer}
               className="w-full rounded-xl border border-[#00F0FF]/35 bg-[#00F0FF]/10 px-3.5 py-2.5 text-xs font-semibold text-[#00F0FF] hover:bg-[#00F0FF]/20 transition-colors"
             >
-              Hash Morphed Photos in Scanner →
+              {t('social.hashScanner')}
             </button>
           </section>
 
@@ -251,27 +245,25 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
           <section className="hud-card rounded-2xl p-5 flex flex-col justify-between gap-4">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-bold text-[#FF2E63]">STEP 3</span>
+                <span className="text-xs font-mono font-bold text-[#FF2E63]">{t('social.step3Label')}</span>
                 <Scale className="w-4 h-4 text-[#FF2E63]" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">Escalate if They Don&apos;t Respond</h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  If the platform hasn’t acted in 24–72 hours, file an official appeal under IT Rules.
-                </p>
+                <h2 className="text-base font-bold text-white">{t('social.step3Title')}</h2>
+                <p className="text-xs text-slate-400 mt-1">{t('social.step3Desc')}</p>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
-                  placeholder="Your Name"
+                  placeholder={t('social.yourName')}
                   value={victimName}
                   onChange={(e) => setVictimName(sanitizePlainInput(e.target.value, 120))}
                   className="rounded-lg hud-input px-2.5 py-2 text-xs"
                 />
                 <input
                   type="text"
-                  placeholder="Ticket Ref #"
+                  placeholder={t('social.ticketRef')}
                   value={ticketRef}
                   onChange={(e) => setTicketRef(sanitizePlainInput(e.target.value, 120))}
                   className="rounded-lg hud-input px-2.5 py-2 text-xs"
@@ -290,7 +282,7 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                 className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/10 border border-white/15 px-3 py-2 text-xs font-semibold text-white hover:border-[#00F0FF]/50"
               >
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                {copiedId === 'gac-appeal' ? 'Copied GAC Appeal' : 'Copy GAC Escalation Appeal'}
+                {copiedId === 'gac-appeal' ? t('social.copiedGac') : t('social.copyGac')}
               </button>
               <div className="grid grid-cols-2 gap-2">
                 <a
@@ -320,11 +312,9 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <section className="hud-card rounded-2xl p-5 flex flex-col justify-between gap-4">
             <div className="space-y-3">
-              <span className="text-xs font-mono font-bold text-[#00F0FF]">STEP 1 · RECOVER</span>
-              <h2 className="text-base font-bold text-white">Use Official Account Recovery</h2>
-              <p className="text-xs text-slate-400">
-                Never pay random &ldquo;recovery agents&rdquo; online. Use only the real platform links below:
-              </p>
+              <span className="text-xs font-mono font-bold text-[#00F0FF]">{t('social.hackStep1Label')}</span>
+              <h2 className="text-base font-bold text-white">{t('social.hackStep1Title')}</h2>
+              <p className="text-xs text-slate-400">{t('social.hackStep1Desc')}</p>
               <div className="space-y-2">
                 {[
                   { label: 'instagram.com/hacked (Video Selfie)', url: 'https://www.instagram.com/hacked/' },
@@ -347,16 +337,14 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
           </section>
 
           <section className="hud-card rounded-2xl p-5 space-y-3">
-            <span className="text-xs font-mono font-bold text-amber-400">STEP 2 · LINKED DEVICES</span>
-            <h2 className="text-base font-bold text-white">Log Out Hidden Devices</h2>
-            <p className="text-xs text-slate-400">
-              Scammers can sneak in through WhatsApp Web QR codes without touching your SIM card:
-            </p>
+            <span className="text-xs font-mono font-bold text-amber-400">{t('social.hackStep2Label')}</span>
+            <h2 className="text-base font-bold text-white">{t('social.hackStep2Title')}</h2>
+            <p className="text-xs text-slate-400">{t('social.hackStep2Desc')}</p>
             <ol className="space-y-2 text-xs text-slate-300 list-decimal pl-4">
-              <li>Open WhatsApp → <strong className="text-white">Settings → Linked Devices</strong>.</li>
-              <li>Log out every unfamiliar Chrome, Windows, or macOS session.</li>
-              <li>Turn on <strong className="text-white">Two-Step Verification PIN</strong> under Account.</li>
-              <li>If locked out, re-register via SMS OTP to force-disconnect the hijack.</li>
+              <li>{t('social.hackStep2List1')}</li>
+              <li>{t('social.hackStep2List2')}</li>
+              <li>{t('social.hackStep2List3')}</li>
+              <li>{t('social.hackStep2List4')}</li>
             </ol>
           </section>
 
@@ -364,12 +352,10 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
             <div className="space-y-3">
               <div className="flex items-center gap-1.5 text-xs font-mono font-bold text-[#FF2E63]">
                 <ShieldAlert className="w-4 h-4" aria-hidden="true" />
-                <span>STEP 3 · CONTAIN LOSS</span>
+                <span>{t('social.hackStep3Label')}</span>
               </div>
-              <h2 className="text-base font-bold text-white">Friend Sent Money?</h2>
-              <p className="text-xs text-slate-300">
-                If a contact transferred UPI funds to the hijacker, trigger Golden Hour bank freezing immediately.
-              </p>
+              <h2 className="text-base font-bold text-white">{t('social.hackStep3Title')}</h2>
+              <p className="text-xs text-slate-300">{t('social.hackStep3Desc')}</p>
             </div>
             <div className="space-y-2">
               <a
@@ -377,14 +363,14 @@ export const SocialShieldView: React.FC<SocialShieldViewProps> = ({
                 className="flex items-center justify-center gap-2 rounded-xl bg-[#FF2E63] px-3.5 py-2.5 text-xs font-bold text-white hover:bg-[#e11d52]"
               >
                 <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
-                Dial 1930 Immediately
+                {t('social.dial1930')}
               </a>
               <button
                 type="button"
                 onClick={onGoToBankFreeze}
                 className="w-full rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-xs font-semibold text-white hover:border-[#00F0FF]/50 hover:text-[#00F0FF]"
               >
-                Draft Bank Freeze Email →
+                {t('social.draftFreeze')}
               </button>
             </div>
           </section>

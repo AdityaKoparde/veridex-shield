@@ -31,3 +31,10 @@ test('Firestore rules enforce query-side resource.data restrictions on list oper
   assert.match(rules, /allow list: if isVerified\(\) && \(resource\.data\.ownerId == request\.auth\.uid \|\| isAdmin\(\)\);/);
   assert.match(rules, /allow list: if isSignedIn\(\) && \(resource\.data\.verified == true \|\| resource\.data\.reportedByUid == request\.auth\.uid \|\| isAdmin\(\)\);/);
 });
+
+test('Firestore rules allow verified account owners to delete their own profile and scans', () => {
+  const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+  assert.match(prodRules, /allow delete: if isValidId\(userId\) && \(isOwner\(userId\) \|\| isAdmin\(\)\);/);
+  assert.match(prodRules, /allow delete: if isValidId\(scanId\) && \(isAdmin\(\) \|\| \(isVerified\(\) && existing\(\)\.ownerId == request\.auth\.uid\)\);/);
+});
+

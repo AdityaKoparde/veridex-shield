@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getInstallInstructions } from '../utils/pwa';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface PWAInstallButtonProps {
   variant?: 'header' | 'card';
@@ -15,6 +16,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   alwaysShowLabel = false,
   onOpenAndroidCenter,
 }) => {
+  const { t } = useLanguage();
   const { isInstallable, isInstalled, platform, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
@@ -118,7 +120,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 onClick={() => setShowGuide(false)}
                 className="mt-5 w-full rounded-xl bg-[#00F0FF] py-2.5 text-sm font-bold text-[#060B19] hover:bg-[#47f4ff] transition-colors"
               >
-                Got it
+                {t('pwa.gotIt')}
               </button>
             </div>
           </div>,
@@ -131,8 +133,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={handleInstallClick}
-        aria-label="Install App"
-        title="Install Veridex Shield as an app"
+        aria-label={t('header.installApp')}
+        title={t('header.installTip')}
         className={buttonClass}
       >
         {variant === 'header' || isInstallable ? (
@@ -146,9 +148,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <Smartphone className="w-3.5 h-3.5 text-[#00F0FF] shrink-0" aria-hidden="true" />
         )}
         {variant === 'header' && !alwaysShowLabel ? (
-          <span className="hidden min-[430px]:inline">Install App</span>
+          <span className="hidden min-[430px]:inline">{t('header.installApp')}</span>
         ) : (
-          <span>Install App</span>
+          <span>{t('header.installApp')}</span>
         )}
       </button>
 

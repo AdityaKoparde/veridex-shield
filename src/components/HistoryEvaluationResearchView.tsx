@@ -26,7 +26,9 @@ import {
   type ThreatVerdict,
 } from '../utils/scamEngine';
 import { AndroidCompanionView } from './AndroidCompanionView';
+import { AdminPortalPanel } from './AdminPortalPanel';
 import { sanitizePlainInput, sanitizeSafeHref } from '../utils/urlSanitizer';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export interface HistoryRecordItem {
   id: string;
@@ -41,7 +43,7 @@ export interface HistoryRecordItem {
   adminNote: string;
   devicePlatform: 'web' | 'android';
   createdAt: string;
-  source?: 'firestore' | 'server_admin' | 'session';
+  source?: 'firestore' | 'server_admin' | 'turso_user' | 'session';
 }
 
 export interface RadarIndicatorItem {
@@ -86,6 +88,19 @@ interface HistoryEvaluationResearchViewProps {
     category: string;
   }) => Promise<void>;
   onDeleteRadarIndicator: (id: string) => Promise<void>;
+  onRequestDeleteAccount: () => void;
+  onOpenPrivacyPolicy: () => void;
+  serverAdminToken: string | null;
+  serverAdminStatus: ServerAdminStatus;
+  onAdminBootstrap: (
+    userId: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onAdminLogin: (
+    userId: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onAdminLogout: () => void;
 }
 
 const VERDICTS: ThreatVerdict[] = ['Safe', 'Suspicious', 'Potentially Fraudulent'];
@@ -109,8 +124,18 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
   onDeleteRecord,
   onAddRadarIndicator,
   onDeleteRadarIndicator,
+  onRequestDeleteAccount,
+  onOpenPrivacyPolicy,
+  serverAdminToken,
+  serverAdminStatus,
+  onAdminBootstrap,
+  onAdminLogin,
+  onAdminLogout,
 }) => {
-  const [subTab, setSubTab] = useState<'history' | 'evaluation' | 'datasets' | 'qa' | 'sync'>('history');
+  const { t, tVerdict } = useLanguage();
+  const isAnySignedIn = isGoogleSignedIn;
+  const activeIdentityLabel = googleEmail || 'Signed-In Account';
+  const [subTab, setSubTab] = useState<'history' | 'evaluation' | 'datasets' | 'qa' | 'sync' | 'admin'>('history');
 
   const [historySearch, setHistorySearch] = useState('');
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
@@ -233,21 +258,22 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">
-            History, Accuracy &amp; Help Directory
+            {t('hist.title')}
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Look back at past checks, flag false alarms, read recovery guides, and sync your devices.
+            {t('hist.subtitle')}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-[#0B132B] p-1">
           {(
             [
-              ['history', 'History & Scam List'],
-              ['evaluation', 'Accuracy & F1'],
-              ['qa', 'Help Guides (Q&A)'],
-              ['datasets', 'Reference Data'],
-              ['sync', 'Device Sync'],
+              ['history', t('hist.tabHistory')],
+              ['evaluation', t('hist.tabEval')],
+              ['qa', t('hist.tabQa')],
+              ['datasets', t('hist.tabDatasets')],
+              ['sync', t('hist.tabSync')],
+              ['admin', t('hist.tabAdmin')],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -266,18 +292,55 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
         </div>
       </div>
 
-      {/* Sub-Tab 1: History & Scam Radar */}
+      {/* Sub-Tab 1: Private Personal History & Scam Radar */}
       {subTab === 'history' && (
         <div className="space-y-6">
+          {isAnySignedIn ? (
+            <div className="hud-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-300">
+                {t('hist.syncBanner')} <strong className="text-white">{activeIdentityLabel}</strong> ·{' '}
+                <button
+                  type="button"
+                  onClick={onOpenPrivacyPolicy}
+                  className="text-[#00F0FF] underline underline-offset-2 hover:text-[#47f4ff]"
+                >
+                  {t('footer.privacyPolicy')}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onRequestDeleteAccount}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2E63]/45 bg-[#FF2E63]/12 px-3 py-1.5 text-xs font-bold text-[#FF8AA8] hover:bg-[#FF2E63] hover:text-white transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('hist.deleteAccount')}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="hud-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-300 leading-relaxed">
+                {t('hist.guestBanner')}
+              </div>
+              <button
+                type="button"
+                onClick={onGoogleSignIn}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#00F0FF] px-3 py-1.5 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('prof.signInGoogle')}</span>
+              </button>
+            </div>
+          )}
+
           {/* Analysis History Table */}
           <section className="hud-card rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-white">
-                  Past Checks &amp; Your Feedback ({filteredRecords.length})
+                  {t('hist.pastChecks', { count: filteredRecords.length })}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Marking whether a result felt right or off updates the accuracy scores.
+                  {t('hist.pastChecksNote')}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
@@ -301,129 +364,138 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                     </button>
                   </>
                 )}
-                <div className="relative w-full sm:w-72">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" aria-hidden="true" />
-                  <input
-                    type="text"
-                    value={historySearch}
-                    onChange={(e) => setHistorySearch(e.target.value)}
-                    placeholder="Filter by message, verdict, or hash..."
-                    className="w-full rounded-xl hud-input pl-8 pr-3 py-1.5 text-xs"
-                  />
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder={t('hist.filterPlaceholder')}
+                      className="w-full rounded-xl hud-input pl-8 pr-3 py-1.5 text-xs"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="overflow-x-auto rounded-xl border border-white/10">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-white/5 text-slate-400">
-                  <tr>
-                    <th className="px-3 py-2.5 font-medium">Source &amp; Message</th>
-                    <th className="px-3 py-2.5 font-medium">Verdict</th>
-                    <th className="px-3 py-2.5 font-medium text-right">Score</th>
-                    <th className="px-3 py-2.5 font-medium">Your Feedback</th>
-                    <th className="px-3 py-2.5 font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {filteredRecords.map((rec) => (
-                    <tr key={rec.id} className="align-top hover:bg-white/[0.02]">
-                      <td className="px-3 py-3 max-w-md space-y-1">
-                        <div className="text-slate-400 font-medium">
-                          {rec.channel} · {rec.devicePlatform === 'android' ? 'Android' : 'Web'} ·{' '}
-                          <span className="font-mono text-slate-500">{rec.sha256.slice(0, 12)}…</span>
-                        </div>
-                        <p className="text-slate-100 line-clamp-2">{rec.inputPreview}</p>
-                        {rec.adminNote && (
-                          <div className="text-slate-400 italic">Note: {rec.adminNote}</div>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <span
-                          className={`font-bold ${
-                            rec.verdict === 'Potentially Fraudulent'
-                              ? 'text-[#FF2E63]'
-                              : rec.verdict === 'Suspicious'
-                                ? 'text-amber-400'
-                                : 'text-[#00F0FF]'
-                          }`}
-                        >
-                          {rec.verdict}
-                        </span>
-                        <div className="text-slate-400 mt-0.5">{rec.scamCategory}</div>
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono font-bold text-white tabular-nums whitespace-nowrap">
-                        {rec.riskScore}/100
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {rec.feedbackStatus === 'correct' ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-emerald-400">
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            Correct ({rec.groundTruth || rec.verdict})
-                          </span>
-                        ) : rec.feedbackStatus === 'incorrect' ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-amber-400">
-                            <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                            Override: {rec.groundTruth}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">Unreviewed</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={actionBusyId === rec.id}
-                            onClick={async () => {
-                              setActionBusyId(rec.id);
-                              try {
-                                await onUpdateFeedback({
-                                  record: rec,
-                                  feedbackStatus: 'correct',
-                                  groundTruth: rec.verdict,
-                                  adminNote: rec.adminNote || 'Confirmed accurate triage.',
-                                });
-                              } finally {
-                                setActionBusyId(null);
-                              }
-                            }}
-                            className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300"
+              {filteredRecords.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-8 text-center space-y-1.5">
+                  <p className="text-sm font-semibold text-white">{t('hist.emptyTitle')}</p>
+                  <p className="text-xs text-slate-400">{t('hist.emptyDesc')}</p>
+                </div>
+              ) : (
+              <div className="overflow-x-auto rounded-xl border border-white/10">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-white/5 text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2.5 font-medium">{t('hist.colSource')}</th>
+                      <th className="px-3 py-2.5 font-medium">{t('hist.colVerdict')}</th>
+                      <th className="px-3 py-2.5 font-medium text-right">{t('hist.colScore')}</th>
+                      <th className="px-3 py-2.5 font-medium">{t('hist.colFeedback')}</th>
+                      <th className="px-3 py-2.5 font-medium text-right">{t('hist.colActions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {filteredRecords.map((rec) => (
+                      <tr key={rec.id} className="align-top hover:bg-white/[0.02]">
+                        <td className="px-3 py-3 max-w-md space-y-1">
+                          <div className="text-slate-400 font-medium">
+                            {rec.channel} · {rec.devicePlatform === 'android' ? 'Android' : 'Web'} ·{' '}
+                            <span className="font-mono text-slate-500">{rec.sha256.slice(0, 12)}…</span>
+                          </div>
+                          <p className="text-slate-100 line-clamp-2">{rec.inputPreview}</p>
+                          {rec.adminNote && (
+                            <div className="text-slate-400 italic">Note: {rec.adminNote}</div>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span
+                            className={`font-bold ${
+                              rec.verdict === 'Potentially Fraudulent'
+                                ? 'text-[#FF2E63]'
+                                : rec.verdict === 'Suspicious'
+                                  ? 'text-amber-400'
+                                  : 'text-[#00F0FF]'
+                            }`}
                           >
-                            Correct
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingRecordId(editingRecordId === rec.id ? null : rec.id);
-                              setOverrideVerdict(
-                                rec.verdict === 'Safe' ? 'Potentially Fraudulent' : 'Safe'
-                              );
-                              setOverrideNote(rec.adminNote || '');
-                            }}
-                            className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-amber-400/50 hover:text-amber-300"
-                          >
-                            Override
-                          </button>
-                          {hasAdminAccess && (
+                            {tVerdict(rec.verdict)}
+                          </span>
+                          <div className="text-slate-400 mt-0.5">{rec.scamCategory}</div>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono font-bold text-white tabular-nums whitespace-nowrap">
+                          {rec.riskScore}/100
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          {rec.feedbackStatus === 'correct' ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-400">
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              {t('hist.correct')} ({tVerdict(rec.groundTruth || rec.verdict)})
+                            </span>
+                          ) : rec.feedbackStatus === 'incorrect' ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-amber-400">
+                              <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                              {t('hist.override')}: {tVerdict(rec.groundTruth)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">{t('hist.unreviewed')}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              aria-label={`Delete record ${rec.id}`}
                               disabled={actionBusyId === rec.id}
                               onClick={async () => {
                                 setActionBusyId(rec.id);
                                 try {
-                                  await onDeleteRecord(rec);
+                                  await onUpdateFeedback({
+                                    record: rec,
+                                    feedbackStatus: 'correct',
+                                    groundTruth: rec.verdict,
+                                    adminNote: rec.adminNote || 'Confirmed accurate triage.',
+                                  });
                                 } finally {
                                   setActionBusyId(null);
                                 }
                               }}
-                              className="rounded-lg border border-white/10 p-1 text-slate-400 hover:text-[#FF2E63] hover:border-[#FF2E63]/40"
+                              className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300"
                             >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              {t('hist.correct')}
                             </button>
-                          )}
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingRecordId(editingRecordId === rec.id ? null : rec.id);
+                                setOverrideVerdict(
+                                  rec.verdict === 'Safe' ? 'Potentially Fraudulent' : 'Safe'
+                                );
+                                setOverrideNote(rec.adminNote || '');
+                              }}
+                              className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-amber-400/50 hover:text-amber-300"
+                            >
+                              {t('hist.override')}
+                            </button>
+                            {(rec.source === 'session' ||
+                              rec.source === 'firestore' ||
+                              rec.source === 'turso_user' ||
+                              hasAdminAccess) && (
+                              <button
+                                type="button"
+                                aria-label={`Delete record ${rec.id}`}
+                                disabled={actionBusyId === rec.id}
+                                onClick={async () => {
+                                  setActionBusyId(rec.id);
+                                  try {
+                                    await onDeleteRecord(rec);
+                                  } finally {
+                                    setActionBusyId(null);
+                                  }
+                                }}
+                                className="rounded-lg border border-white/10 p-1 text-slate-400 hover:text-[#FF2E63] hover:border-[#FF2E63]/40"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         {editingRecordId === rec.id && (
                           <div className="mt-2 p-2.5 rounded-xl border border-white/15 bg-[#060B19] text-left space-y-2 max-w-xs ml-auto whitespace-normal">
                             <select
@@ -481,16 +553,17 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                 </tbody>
               </table>
             </div>
+              )}
           </section>
 
           {/* Scam Radar */}
           <section className="hud-card rounded-2xl p-5 space-y-4">
             <div>
               <h2 className="text-sm font-bold text-white">
-                Community Scam Watchlist ({radarItems.length} confirmed entries)
+                {t('hist.watchlistTitle', { count: radarItems.length })}
               </h2>
               <p className="text-xs text-slate-400">
-                Known scam links, UPI IDs, and phone numbers are flagged right away before any outside checks run.
+                {t('hist.watchlistSubtitle')}
               </p>
             </div>
 
@@ -949,22 +1022,32 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
               <div>
                 <h2 className="text-sm font-bold text-white">Sync Across Your Devices</h2>
                 <p className="text-xs text-slate-400">
-                  {isGoogleSignedIn
-                    ? `Signed in as ${googleEmail} · Syncing across Web & Android`
-                    : 'Sign in with Google if you want to keep your scan history synced across devices.'}
+                  {isAnySignedIn
+                    ? `Signed in as ${activeIdentityLabel} · Syncing across Web & Android`
+                    : 'Sign in with Google to keep your scan history and devices synced.'}
                 </p>
               </div>
             </div>
 
-            {isGoogleSignedIn ? (
-              <button
-                type="button"
-                onClick={onGoogleSignOut}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white hover:border-[#FF2E63]/50"
-              >
-                <Cloud className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-                <span>Sign Out ({googleEmail})</span>
-              </button>
+            {isAnySignedIn ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onGoogleSignOut}
+                  className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white hover:border-[#00F0FF]/50"
+                >
+                  <Cloud className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                  <span>Sign Out ({activeIdentityLabel})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onRequestDeleteAccount}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2E63]/45 bg-[#FF2E63]/12 px-3.5 py-2 text-xs font-bold text-[#FF8AA8] hover:bg-[#FF2E63] hover:text-white transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Delete Account &amp; Data</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -972,7 +1055,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                 className="inline-flex items-center gap-2 rounded-xl bg-[#00F0FF] px-4 py-2 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff]"
               >
                 <LogIn className="w-4 h-4" aria-hidden="true" />
-                <span>Sign In with Google OAuth</span>
+                <span>Sign In with Google</span>
               </button>
             )}
           </div>
@@ -984,6 +1067,17 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
             pairedDevices={pairedDevices}
           />
         </div>
+      )}
+
+      {/* Sub-Tab 6: Admin Portal Control */}
+      {subTab === 'admin' && (
+        <AdminPortalPanel
+          serverAdminToken={serverAdminToken}
+          serverAdminStatus={serverAdminStatus}
+          onAdminBootstrap={onAdminBootstrap}
+          onAdminLogin={onAdminLogin}
+          onAdminLogout={onAdminLogout}
+        />
       )}
     </div>
   );

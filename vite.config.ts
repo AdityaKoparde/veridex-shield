@@ -1,9 +1,41 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { VitePWA } from 'vite-plugin-pwa';
+import { VitePWA, type ManifestOptions } from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
+
+const VERIDEX_PWA_MANIFEST: Partial<ManifestOptions> = {
+  id: '/',
+  name: 'Veridex Shield',
+  short_name: 'Veridex',
+  description: 'Check suspicious messages, links, calls, and files calmly — with step-by-step recovery help.',
+  theme_color: '#060B19',
+  background_color: '#060B19',
+  display: 'standalone',
+  start_url: '/',
+  scope: '/',
+  icons: [
+    {
+      src: '/pwa-192x192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/pwa-512x512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/pwa-maskable-512x512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ],
+};
 
 export default defineConfig(() => {
   return {
@@ -14,37 +46,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
-        manifest: {
-          id: '/',
-          name: 'Veridex Shield',
-          short_name: 'Veridex',
-          description: 'Check suspicious messages, links, calls, and files calmly — with step-by-step recovery help.',
-          theme_color: '#060B19',
-          background_color: '#060B19',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
+        manifest: VERIDEX_PWA_MANIFEST,
         workbox: {
           cleanupOutdatedCaches: true,
           navigateFallbackDenylist: [/^\/api\//],
@@ -71,11 +73,31 @@ export default defineConfig(() => {
             },
           ],
         },
+        // Disabled in Vite dev server because vite-plugin-pwa's dev loader calls
+        // import.meta.hot.send() synchronously before HMR connects (or when HMR is disabled).
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
+      {
+        name: 'veridex-dev-pwa-manifest',
+        apply: 'serve',
+        transformIndexHtml(html: string): string {
+          if (html.includes('rel="manifest"')) return html;
+          return html.replace('</head>', '  <link rel="manifest" href="/manifest.json" />\n  </head>');
+        },
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url === '/manifest.json') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/manifest+json');
+              res.end(JSON.stringify(VERIDEX_PWA_MANIFEST));
+              return;
+            }
+            next();
+          });
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

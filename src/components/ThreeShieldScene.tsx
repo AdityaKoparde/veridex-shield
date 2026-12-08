@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export type ShieldPosture = 'Safe' | 'Suspicious' | 'Potentially Fraudulent';
 
@@ -94,6 +95,7 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
   activeStage,
   onSelectStage,
 }) => {
+  const { t, tVerdict } = useLanguage();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [explodeAmount, setExplodeAmount] = useState(0.25);
   const [cameraPreset, setCameraPreset] = useState<'front' | 'orbit' | 'top'>('front');
@@ -638,16 +640,14 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
       <div className="pointer-events-none absolute top-4 left-4 right-4 flex flex-wrap items-start justify-between gap-3">
         <div className="pointer-events-auto rounded-xl border border-white/15 bg-[#080F24]/90 backdrop-blur-md px-3.5 py-2.5 text-slate-100">
           <div className="text-xs font-medium text-slate-400">
-            3D Safety Overview · Risk Level: <span className="font-semibold text-white">{posture}</span>
+            {t('p3d.overviewPrefix')} <span className="font-semibold text-white">{tVerdict(posture)}</span>
           </div>
           {selectedDetail ? (
             <div className="mt-1 text-xs text-slate-300 max-w-md">
               <span className="font-semibold text-[#00F0FF]">{selectedDetail.title}</span> — {selectedDetail.detail}
             </div>
           ) : (
-            <div className="mt-1 text-xs text-slate-300">
-              Drag to rotate or click any ring node to see how Detect, Save Proof, Stop Harm, and Report work.
-            </div>
+            <div className="mt-1 text-xs text-slate-300">{t('p3d.dragTip')}</div>
           )}
         </div>
       </div>
@@ -658,7 +658,7 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
           onClick={() => setDockCollapsed((v) => !v)}
           className="mb-1.5 rounded-t-lg border border-b-0 border-white/15 bg-[#080F24]/95 px-3 py-1 text-xs font-medium text-slate-200 hover:text-[#00F0FF] whitespace-nowrap"
         >
-          {dockCollapsed ? '▴ Show 3D Controls' : '▾ Hide Controls'}
+          {dockCollapsed ? t('p3d.showControls') : t('p3d.hideControls')}
         </button>
 
         {!dockCollapsed && (
@@ -675,14 +675,14 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  {st === 0 ? 'All Stages' : `0${st}. ${['Detect', 'Certify', 'Contain', 'Escalate'][st - 1]}`}
+                  {st === 0 ? t('p3d.allStages') : `0${st}. ${['Detect', 'Certify', 'Contain', 'Escalate'][st - 1]}`}
                 </button>
               ))}
             </div>
 
             <div className="flex items-center gap-4 flex-wrap">
               <label className="flex items-center gap-2 text-xs text-slate-300 whitespace-nowrap">
-                <span>Exploded View</span>
+                <span>{t('p3d.explodedView')}</span>
                 <input
                   type="range"
                   min={0}
@@ -704,7 +704,7 @@ export const ThreeShieldScene: React.FC<ThreeShieldSceneProps> = ({
                       cameraPreset === preset ? 'bg-white/15 text-[#00F0FF]' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {preset}
+                    {preset === 'front' ? t('p3d.camFront') : preset === 'orbit' ? t('p3d.camOrbit') : t('p3d.camTop')}
                   </button>
                 ))}
               </div>

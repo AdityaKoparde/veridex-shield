@@ -32,6 +32,7 @@ import {
 import { getLocalizedVerdictSummary } from '../utils/chatSupport';
 import { computeSha256File, computeSha256Text, generateForensicPdf } from '../utils/forensics';
 import { sanitizeSafeHref } from '../utils/urlSanitizer';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export interface ThreatEngineStatusItem {
   id: string;
@@ -86,11 +87,14 @@ interface AnalyzerWorkbenchProps {
 
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 
-const HERO_DEMO_CHIPS: Array<{ id: string; chipLabel: string }> = [
-  { id: 'digital-arrest', chipLabel: 'Digital Arrest' },
-  { id: 'kanglish-airtel', chipLabel: 'Kanglish Referral' },
-  { id: 'upi-kyc-phish', chipLabel: 'SBI KYC Phishing' },
-  { id: 'loan-apk', chipLabel: 'Fake Loan APK' },
+const HERO_DEMO_CHIPS: Array<{
+  id: string;
+  key: 'scanner.chipDigitalArrest' | 'scanner.chipKanglish' | 'scanner.chipUpiKyc' | 'scanner.chipLoanApk';
+}> = [
+  { id: 'digital-arrest', key: 'scanner.chipDigitalArrest' },
+  { id: 'kanglish-airtel', key: 'scanner.chipKanglish' },
+  { id: 'upi-kyc-phish', key: 'scanner.chipUpiKyc' },
+  { id: 'loan-apk', key: 'scanner.chipLoanApk' },
 ];
 
 const DEEPFAKE_WARNING_TEMPLATE =
@@ -140,7 +144,15 @@ function HighlightedContent({
   );
 }
 
-function RiskGauge({ score, verdict }: { score: number; verdict: ThreatVerdict }) {
+function RiskGauge({
+  score,
+  verdict,
+  outOf100Label,
+}: {
+  score: number;
+  verdict: ThreatVerdict;
+  outOf100Label: string;
+}) {
   const radius = 42;
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(100, score));
@@ -181,7 +193,7 @@ function RiskGauge({ score, verdict }: { score: number; verdict: ThreatVerdict }
           {clamped}
         </span>
         <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400 mt-1">
-          out of 100
+          {outOf100Label}
         </span>
       </div>
     </div>
@@ -196,6 +208,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   onJumpToLinkKiller,
   onOpenPanicMode,
 }) => {
+  const { t, tVerdict } = useLanguage();
   const [channel, setChannel] = useState<AnalysisChannel>('Auto');
   const [inputText, setInputText] = useState<string>('');
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
@@ -218,6 +231,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const analyzingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isAnalyzing) {
@@ -246,9 +260,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       if (file.size > MAX_MEDIA_BYTES) {
         setUploadedMediaBase64('');
         setUploadedMediaMime('');
-        setErrorMsg(
-          'This file is over 10 MB, so it cannot be uploaded to live checks—we still created a local SHA-256 fingerprint on your device.'
-        );
+        setErrorMsg(t('scanner.errTooLarge'));
       } else {
         const reader = new FileReader();
         reader.onload = () => {
@@ -293,15 +305,17 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     overrideChannel?: AnalysisChannel,
     overrideFileName?: string
   ) => {
+    if (analyzingRef.current) return;
     const textToAnalyze = (overrideText ?? inputText).trim();
     const chosenChannel = overrideChannel ?? channel;
     const activeFileName = overrideFileName !== undefined ? overrideFileName : uploadedFileName;
 
     if (!textToAnalyze && !uploadedMediaBase64 && !fileSha256) {
-      setErrorMsg('Paste a suspicious message, URL, or attach an image/audio/video/.APK file first.');
+      setErrorMsg(t('scanner.errEmpty'));
       return;
     }
 
+    analyzingRef.current = true;
     setErrorMsg('');
     setIsAnalyzing(true);
     setScanPhase('hashing');
@@ -362,7 +376,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       safeBrowsingStatus = 'Basic link safety check complete.';
 
       try {
-        const resp = await fetch('/api/analyze', {
+        const resp = await fetch('/api/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(13500),
@@ -374,6 +388,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             mediaMimeType: uploadedMediaMime || undefined,
             fileName: activeFileName || undefined,
             fileSha256: fileSha256 || undefined,
+            language,
             uiLanguage: language,
           }),
         });
@@ -665,6 +680,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 60);
     } finally {
+      analyzingRef.current = false;
       setIsAnalyzing(false);
     }
   };
@@ -705,9 +721,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       if (scamId === 'upi_phishing_bank_fraud' || scamId === 'fake_ecommerce_crypto_task' || entry.riskScore >= 75) {
         cards.push({
           id: 'call-1930',
-          title: 'Call 1930 Right Away',
-          instruction: 'Report fast within the first 1–2 hours to help freeze the scammer’s account.',
-          ctaLabel: 'Dial 1930',
+          title: t('scanner.cardCall1930Title'),
+          instruction: t('scanner.cardCall1930Desc'),
+          ctaLabel: t('scanner.cardCall1930Cta'),
           kind: 'tel',
           href: 'tel:1930',
           accent: 'crimson',
@@ -717,18 +733,18 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       if (scamId === 'voice_clone_digital_arrest') {
         cards.push({
           id: 'report-chakshu',
-          title: 'Report on Chakshu',
-          instruction: 'Hang up immediately and report this fake police or customs caller.',
-          ctaLabel: 'Open Chakshu',
+          title: t('scanner.cardChakshuTitle'),
+          instruction: t('scanner.cardChakshuDesc'),
+          ctaLabel: t('scanner.cardChakshuCta'),
           kind: 'url',
           href: 'https://sancharsaathi.gov.in/sfc/',
           accent: 'cyan',
         });
         cards.push({
           id: 'panic-guide',
-          title: 'Calm Step-by-Step Mode',
-          instruction: 'See simple voice-guided steps in your language to stay calm and act fast.',
-          ctaLabel: 'Open Panic Mode',
+          title: t('scanner.cardPanicTitle'),
+          instruction: t('scanner.cardPanicDesc'),
+          ctaLabel: t('scanner.cardPanicCta'),
           kind: 'fn',
           onClick: onOpenPanicMode,
           accent: 'crimson',
@@ -736,9 +752,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       } else if (scamId === 'upi_phishing_bank_fraud') {
         cards.push({
           id: 'bank-freeze',
-          title: 'Draft a Bank Freeze Email',
-          instruction: 'Auto-fill a freeze request for your bank’s nodal officer and check UPI AutoPay.',
-          ctaLabel: 'Open Link Killer',
+          title: t('scanner.cardBankFreezeTitle'),
+          instruction: t('scanner.cardBankFreezeDesc'),
+          ctaLabel: t('scanner.cardBankFreezeCta'),
           kind: 'fn',
           onClick: onJumpToLinkKiller,
           accent: 'cyan',
@@ -746,20 +762,20 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       } else if (scamId === 'viral_whatsapp_referral') {
         cards.push({
           id: 'report-chakshu',
-          title: 'Report on Chakshu',
-          instruction: 'Flag the sender spreading this fake forward on Sanchar Saathi.',
-          ctaLabel: 'Open Chakshu',
+          title: t('scanner.cardChakshuTitle'),
+          instruction: t('scanner.cardChakshuDesc'),
+          ctaLabel: t('scanner.cardChakshuCta'),
           kind: 'url',
           href: 'https://sancharsaathi.gov.in/sfc/',
           accent: 'cyan',
         });
         cards.push({
           id: 'chain-breaker',
-          title: 'Share Chain-Breaker Warning',
+          title: t('scanner.cardChainBreakerTitle'),
           instruction: copiedChainBreaker
-            ? 'Copied bilingual warning for WhatsApp groups.'
-            : 'Copy English + Kannada group warning so contacts do not click.',
-          ctaLabel: copiedChainBreaker ? 'Copied Warning' : 'Copy Warning',
+            ? t('scanner.cardChainBreakerCopied')
+            : t('scanner.cardChainBreakerDesc'),
+          ctaLabel: copiedChainBreaker ? t('scanner.cardCopiedWarning') : t('scanner.cardCopyWarning'),
           kind: 'copy',
           onClick: () => {
             navigator.clipboard.writeText(
@@ -773,9 +789,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       } else if (scamId === 'social_impersonation_clone' || scamId === 'account_takeover_ghostpairing') {
         cards.push({
           id: 'official-recovery',
-          title: 'Open Official Account Recovery',
-          instruction: 'Launch verified Instagram/FB recovery & kick out WhatsApp GhostPairing.',
-          ctaLabel: 'Open Social Shield',
+          title: t('scanner.cardSocialTitle'),
+          instruction: t('scanner.cardSocialDesc'),
+          ctaLabel: t('scanner.cardSocialCta'),
           kind: 'fn',
           onClick: onJumpToSocialShield,
           accent: 'cyan',
@@ -783,9 +799,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       } else if (scamId === 'deepfake_sextortion') {
         cards.push({
           id: 'stopncii',
-          title: 'Lock Hash on StopNCII',
-          instruction: 'Generate a local photo/video hash so platforms auto-block uploads.',
-          ctaLabel: 'Open StopNCII',
+          title: t('scanner.cardStopNciiTitle'),
+          instruction: t('scanner.cardStopNciiDesc'),
+          ctaLabel: t('scanner.cardStopNciiCta'),
           kind: 'url',
           href: 'https://stopncii.org/',
           accent: 'cyan',
@@ -800,7 +816,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         id: `bp-${act.step}`,
         title: act.action_name,
         instruction: act.description,
-        ctaLabel: 'Open Tool',
+        ctaLabel: t('scanner.openTool'),
         kind: 'url',
         href: act.tool_url,
         accent: 'neutral',
@@ -810,9 +826,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     if (cards.length === 0) {
       cards.push({
         id: 'safe-check',
-        title: 'Looks Safe — Still Stay Careful',
-        instruction: 'Nothing suspicious jumped out, but never share OTPs, PINs, or send money under pressure.',
-        ctaLabel: 'See Breakdown',
+        title: t('scanner.cardSafeTitle'),
+        instruction: t('scanner.cardSafeDesc'),
+        ctaLabel: t('scanner.cardSafeCta'),
         kind: 'fn',
         onClick: () => setShowTechnicalDetails(true),
         accent: 'cyan',
@@ -856,7 +872,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         >
           <div className="text-center space-y-2 max-w-2xl mx-auto">
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-              Check any suspicious message, link, screenshot, or APK in seconds.
+              {t('scanner.heroTitle')}
             </h1>
           </div>
 
@@ -868,7 +884,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 rows={4}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                placeholder="Paste a suspicious SMS, WhatsApp forward (English, Kanglish, Hindi, or regional), payment message, or link — or drop an image, audio, video, or .APK file..."
+                placeholder={t('scanner.placeholder')}
                 className="w-full rounded-xl hud-input px-4 py-3.5 text-sm text-slate-100 placeholder:text-slate-500 resize-y"
               />
             </div>
@@ -883,8 +899,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 <Upload className="w-4 h-4 text-[#00F0FF] shrink-0" aria-hidden="true" />
                 <span>
                   {uploadedFileName
-                    ? `Attached: ${uploadedFileName} (Fingerprint Ready)`
-                    : 'Attach or drop a screenshot, voice note, video, or .APK'}
+                    ? t('scanner.attachedFile', { name: uploadedFileName })
+                    : t('scanner.attachDefault')}
                 </span>
               </button>
               <input
@@ -907,7 +923,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                   className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-[#FF2E63]"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Remove</span>
+                  <span>{t('scanner.remove')}</span>
                 </button>
               )}
             </div>
@@ -921,14 +937,15 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             {/* 4 Compact One-Click Demo Chips + Bold Primary CTA */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-400 mr-1">Test an example:</span>
-                {HERO_DEMO_CHIPS.map(({ id, chipLabel }) => {
+                <span className="text-[11px] font-medium text-slate-400 mr-1">{t('scanner.testExample')}</span>
+                {HERO_DEMO_CHIPS.map(({ id, key }) => {
                   const preset = SAMPLE_PRESETS.find((p) => p.id === id);
                   if (!preset) return null;
                   return (
                     <button
                       key={id}
                       type="button"
+                      disabled={isAnalyzing}
                       onClick={() => {
                         const demoFile = preset.channel === 'Media / APK' ? 'Airtel_Gift.apk' : '';
                         setChannel(preset.channel);
@@ -939,9 +956,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                         setFileSha256('');
                         handleAnalyze(preset.content, preset.channel, demoFile);
                       }}
-                      className="rounded-full border border-white/12 bg-white/5 px-3 py-1 text-xs font-medium text-slate-300 hover:border-[#00F0FF]/50 hover:text-[#00F0FF] transition-colors whitespace-nowrap"
+                      className="rounded-full border border-white/12 bg-white/5 px-3 py-1 text-xs font-medium text-slate-300 hover:border-[#00F0FF]/50 hover:text-[#00F0FF] disabled:opacity-50 transition-colors whitespace-nowrap"
                     >
-                      {chipLabel}
+                      {t(key)}
                     </button>
                   );
                 })}
@@ -962,7 +979,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 ) : (
                   <ScanSearch className="w-4 h-4" aria-hidden="true" />
                 )}
-                <span>{isAnalyzing ? 'Checking...' : 'Check Now'}</span>
+                <span>{isAnalyzing ? t('scanner.checking') : t('scanner.checkNow')}</span>
               </button>
             </div>
 
@@ -977,9 +994,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                   <span className="inline-flex items-center gap-2 font-semibold text-[#00F0FF]">
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
                     <span>
-                      {scanPhase === 'hashing'
-                        ? 'Checking · Creating local file fingerprint...'
-                        : 'Checking · Inspecting links, domain age & language patterns...'}
+                      {scanPhase === 'hashing' ? t('scanner.phaseHashing') : t('scanner.phaseTriage')}
                     </span>
                   </span>
                   <span className="font-mono text-[11px] font-bold text-[#00F0FF] tabular-nums shrink-0">
@@ -999,11 +1014,12 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
-                    Check Finished{scanDurationMs ? ` in ${(scanDurationMs / 1000).toFixed(1)}s` : ''}
+                    {t('scanner.checkFinished')}
+                    {scanDurationMs ? ` ${t('scanner.inSeconds', { sec: (scanDurationMs / 1000).toFixed(1) })}` : ''}
                   </span>
                 </span>
                 <span className="font-mono text-[11px] font-semibold text-emerald-200">
-                  DONE · {activeResult.verdict.toUpperCase()}
+                  {t('scanner.donePrefix')} · {tVerdict(activeResult.verdict).toUpperCase()}
                 </span>
               </div>
             ) : null}
@@ -1012,7 +1028,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
 
         {/* Subtle Single Trust Line */}
         <p className="text-center text-xs text-slate-400">
-          🔒 Everything stays in temporary memory — nothing you paste or upload is saved on our servers.
+          {t('scanner.trustLine')}
         </p>
       </section>
 
@@ -1083,12 +1099,12 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
               <div className="flex items-center gap-2 font-semibold text-emerald-300">
                 <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>
-                  All checks finished
-                  {scanDurationMs ? ` in ${(scanDurationMs / 1000).toFixed(1)}s` : ''}
+                  {t('scanner.allChecksFinished')}
+                  {scanDurationMs ? ` ${t('scanner.inSeconds', { sec: (scanDurationMs / 1000).toFixed(1) })}` : ''}
                 </span>
               </div>
               <span className="font-mono text-[11px] text-emerald-200/90">
-                DONE · {activeResult.verdict.toUpperCase()}
+                {t('scanner.donePrefix')} · {tVerdict(activeResult.verdict).toUpperCase()}
               </span>
             </div>
           )}
@@ -1105,7 +1121,11 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
               <div className="flex items-center gap-4 sm:gap-5 min-w-0">
-                <RiskGauge score={activeResult.riskScore} verdict={activeResult.verdict} />
+                <RiskGauge
+                  score={activeResult.riskScore}
+                  verdict={activeResult.verdict}
+                  outOf100Label={t('scanner.outOf100')}
+                />
 
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1125,7 +1145,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                       ) : (
                         <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                       )}
-                      {activeResult.verdict}
+                      {tVerdict(activeResult.verdict)}
                     </span>
                     <span className="text-slate-500">·</span>
                     <span className="text-slate-300 font-medium">{activeResult.analysis.scamLabel}</span>
@@ -1149,14 +1169,14 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-semibold text-white hover:border-[#00F0FF]/50 hover:text-[#00F0FF] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
               >
                 <Volume2 className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
-                <span>🔊 Read Aloud</span>
+                <span>{t('scanner.readAloud')}</span>
               </button>
             </div>
 
             {/* Highlighted Trigger Phrases */}
             <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-4 space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Phrases that raised red flags
+                {t('scanner.redFlagsHeading')}
               </div>
               <HighlightedContent
                 text={activeResult.inputPreview}
@@ -1170,10 +1190,10 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
-                <span>What You Can Do Right Now</span>
+                <span>{t('scanner.doNowTitle')}</span>
               </h2>
               <span className="text-xs font-mono text-slate-400">
-                Priority: {activeResult.analysis.resolutionBlueprint.urgency_level}
+                {t('scanner.priority')} {activeResult.analysis.resolutionBlueprint.urgency_level}
               </span>
             </div>
 
@@ -1232,10 +1252,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
           <section aria-label="Evidence and Government Escalation" className="hud-card rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-white">Save Your Proof &amp; Report Officially</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Download your timestamped PDF proof first, then attach it if you file a cybercrime report.
-                </p>
+                <h2 className="text-base font-bold text-white">{t('scanner.saveProofTitle')}</h2>
+                <p className="text-xs text-slate-400 mt-0.5">{t('scanner.saveProofSubtitle')}</p>
               </div>
               <button
                 type="button"
@@ -1251,7 +1269,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 ) : (
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span>{copiedSummary ? 'Copied Summary' : 'Copy Incident Summary'}</span>
+                <span>{copiedSummary ? t('scanner.copiedSummary') : t('scanner.copySummary')}</span>
               </button>
             </div>
 
@@ -1272,7 +1290,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 border border-white/15 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:border-[#00F0FF]/60 hover:text-[#00F0FF] transition-colors"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
-                <span>Save Evidence PDF</span>
+                <span>{t('scanner.savePdf')}</span>
               </button>
 
               <a
@@ -1281,7 +1299,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#FF2E63] px-4 py-3 text-xs sm:text-sm font-bold text-white hover:bg-[#e11d52] transition-colors"
               >
-                <span>Report on Cybercrime.gov.in</span>
+                <span>{t('scanner.reportCybercrime')}</span>
                 <ExternalLink className="w-4 h-4" aria-hidden="true" />
               </a>
             </div>
@@ -1291,7 +1309,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
               <div className="rounded-xl border border-[#FF2E63]/35 bg-[#FF2E63]/10 p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-[#FF8AA8]">
-                    Deepfake &amp; Sextortion Platform Takedowns
+                    {t('scanner.takedownsHeading')}
                   </span>
                   <button
                     type="button"
@@ -1303,7 +1321,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                     className="inline-flex items-center gap-1 rounded-md border border-[#FF2E63]/40 bg-[#060B19]/70 px-2.5 py-1 text-[11px] font-medium text-white"
                   >
                     <Copy className="w-3 h-3" aria-hidden="true" />
-                    {copiedDeepfakeAlert ? 'Copied Alert' : 'Copy Contact Warning'}
+                    {copiedDeepfakeAlert ? t('scanner.copiedAlert') : t('scanner.copyContactWarning')}
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1339,14 +1357,14 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             >
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-white">
-                  How We Reached This Result (Technical Details)
+                  {t('scanner.techDetailsHeading')}
                 </div>
                 <div className="font-mono text-xs text-slate-400 truncate mt-0.5">
                   SHA-256: {activeResult.sha256}
                 </div>
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#00F0FF] shrink-0">
-                <span>{showTechnicalDetails ? 'Hide Details' : 'Show Breakdown'}</span>
+                <span>{showTechnicalDetails ? t('scanner.hideDetails') : t('scanner.showBreakdown')}</span>
                 {showTechnicalDetails ? (
                   <ChevronUp className="w-4 h-4" aria-hidden="true" />
                 ) : (

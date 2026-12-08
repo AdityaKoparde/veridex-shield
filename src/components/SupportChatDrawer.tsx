@@ -17,6 +17,7 @@ import {
   type LatestScanContext,
 } from '../utils/chatSupport';
 import { sanitizePlainInput, sanitizeSafeHref } from '../utils/urlSanitizer';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface ChatMessage {
   id: string;
@@ -56,6 +57,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
   latestScan,
   onNavigateTab,
 }) => {
+  const { t, tVerdict } = useLanguage();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -112,6 +114,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: trimmed,
+          language: uiLanguage,
           uiLanguage,
           activeTab,
           latestScan,
@@ -220,10 +223,10 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-bold text-white truncate">
-                  Veridex Help &amp; Recovery Guide
+                  {t('chat.title')}
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
-                  24×7 Recovery Steps · 7 Languages
+                  {t('chat.subtitle')}
                 </div>
               </div>
             </div>
@@ -270,7 +273,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
                       : 'text-emerald-400'
                 }`}
               >
-                {latestScan.verdict}
+                {tVerdict(latestScan.verdict)}
               </span>
             </div>
           )}
@@ -310,7 +313,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
             {loading && (
               <div className="flex items-start">
                 <div className="rounded-2xl rounded-bl-sm bg-[#0E1838]/90 border border-white/10 px-3.5 py-2.5 text-xs text-slate-400">
-                  Finding the safest next steps...
+                  {t('chat.thinking')}
                 </div>
               </div>
             )}
@@ -318,7 +321,11 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
 
           {/* Quick-Starter Chips */}
           <div className="px-3 pb-2 flex flex-wrap gap-1.5 border-t border-white/5 pt-2 bg-[#070D1F]">
-            {QUICK_STARTERS.map((q) => (
+            {([
+              t('chat.starter1'),
+              t('chat.starter2'),
+              t('chat.starter3'),
+            ]).map((q) => (
               <button
                 key={q}
                 type="button"
@@ -343,7 +350,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
               type="text"
               value={input}
               onChange={(e) => setInput(sanitizePlainInput(e.target.value, 600))}
-              placeholder="Tell us what happened or ask how to use a tool..."
+              placeholder={t('chat.placeholder')}
               className="flex-1 min-w-0 rounded-xl hud-input px-3 py-2 text-xs placeholder:text-slate-500"
             />
             <button
@@ -366,7 +373,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
         className="inline-flex items-center gap-2 rounded-full border border-[#00F0FF]/45 bg-[#0B1430]/95 backdrop-blur-xl px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-black/60 hover:border-[#00F0FF] hover:shadow-[0_0_20px_rgba(0,240,255,0.25)] transition-all"
       >
         <MessageCircle className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
-        <span>💬 Need Help?</span>
+        <span>{t('chat.launcher')}</span>
         {latestScan && latestScan.riskScore >= 58 && (
           <span className="w-2 h-2 rounded-full bg-[#FF2E63]" aria-hidden="true" />
         )}

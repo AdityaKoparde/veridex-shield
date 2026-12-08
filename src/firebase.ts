@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
+  deleteUser,
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
@@ -10,12 +11,16 @@ import {
   collection,
   doc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
   deleteDoc,
   addDoc,
+  where,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import type { AnalysisChannel, ThreatVerdict } from './utils/scamEngine';
@@ -334,4 +339,78 @@ export async function reportScamRadarFirestore(params: {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
+export async function deleteUserAccountAndData(user: User): Promise<void> {
+  await auth.authStateReady();
+  const activeUser = auth.currentUser;
+  if (!activeUser || activeUser.uid !== user.uid) {
+    throw new Error('Your sign-in session has expired. Please sign in again and retry.');
+  }
+
+  await activeUser.getIdToken();
+  const uid = activeUser.uid;
+
+  // 1. Delete all synced scans belonging to this user
+  const scansCollectionPath = `scans (ownerId=${uid})`;
+  let scanDocs;
+  try {
+    scanDocs = await getDocs(query(collection(db, 'scans'), where('ownerId', '==', uid)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, scansCollectionPath);
+  }
+
+  const scanRefs = scanDocs.docs.map((d) => d.ref);
+  for (let i = 0; i < scanRefs.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const ref of scanRefs.slice(i, i + 400)) {
+      batch.delete(ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `scans/${uid}`);
+    }
+  }
+
+  // 2. Delete all paired devices under users/{uid}/devices
+  const devicesPath = `users/${uid}/devices`;
+  let deviceDocs;
+  try {
+    deviceDocs = await getDocs(collection(db, 'users', uid, 'devices'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, devicesPath);
+  }
+
+  const deviceRefs = deviceDocs.docs.map((d) => d.ref);
+  for (let i = 0; i < deviceRefs.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const ref of deviceRefs.slice(i, i + 400)) {
+      batch.delete(ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, devicesPath);
+    }
+  }
+
+  // 3. Delete the user's profile document
+  const profilePath = `users/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, profilePath);
+  }
+
+  // 4. Delete the Firebase Auth user if recent login allows, then ensure signed out
+  try {
+    await deleteUser(activeUser);
+  } catch {
+    // If Firebase requires a recent login for auth account deletion, data is already wiped — sign out cleanly.
+  } finally {
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
+  }
+}
+
 export { collection, addDoc };

@@ -146,7 +146,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
       match /devices/{deviceId} {
         allow get: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isAdmin());

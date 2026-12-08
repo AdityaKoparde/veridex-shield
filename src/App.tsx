@@ -15,6 +15,7 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   db,
   deleteScanFirestore,
+  deleteUserAccountAndData,
   reportScamRadarFirestore,
   signInWithGoogleOAuth,
   signOutFirebase,
@@ -24,8 +25,11 @@ import {
   upsertUserProfileAndDevice,
 } from './firebase';
 import { type SupportedLanguage } from './data/veridexData';
+import { useLanguage } from './contexts/LanguageContext';
+import type { UserScanSummaryRow } from './utils/reviews';
 import type { ThreatVerdict } from './utils/scamEngine';
 import type { LatestScanContext } from './utils/chatSupport';
+import { isPrivacyPath, PRIVACY_ROUTE_PATH } from './utils/privacy';
 import {
   AnalyzerWorkbench,
   type AnalyzedScanEntry,
@@ -45,8 +49,17 @@ import {
 import { ProfileView } from './components/ProfileView';
 import { ReviewsSection } from './components/ReviewsSection';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PrivacyPolicyView } from './components/PrivacyPolicyView';
+import { DeleteAccountModal } from './components/DeleteAccountModal';
 
-type PrimaryTab = 'analyzer' | 'social' | 'matrix' | 'pipeline3d' | 'history' | 'profile';
+type PrimaryTab =
+  | 'analyzer'
+  | 'social'
+  | 'matrix'
+  | 'pipeline3d'
+  | 'history'
+  | 'profile'
+  | 'privacy';
 
 const COMPACT_LANG_OPTIONS: Array<{ code: SupportedLanguage; label: string }> = [
   { code: 'en', label: 'EN' },
@@ -58,78 +71,17 @@ const COMPACT_LANG_OPTIONS: Array<{ code: SupportedLanguage; label: string }> = 
   { code: 'bn', label: 'বাংলা' },
 ];
 
-const INITIAL_DEMO_RECORDS: HistoryRecordItem[] = [
-  {
-    id: 'seed_kanglish_airtel',
-    channel: 'SMS',
-    inputPreview:
-      'Naanu fake ankonde bro, nijavaglu ₹2,000 banthu! Airtel Diwali gift claim maadi, forward to 10+ groups: https://bviac.buzz/LCZvU/in-en?11122797&s=wa',
-    verdict: 'Potentially Fraudulent',
-    riskScore: 80,
-    scamCategory: 'viral_whatsapp_referral',
-    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    feedbackStatus: 'correct',
-    groundTruth: 'Potentially Fraudulent',
-    adminNote: 'Verified Phase 2 Kanglish WhatsApp referral lure.',
-    devicePlatform: 'android',
-    createdAt: '2026-11-28T07:30:00.000Z',
-    source: 'session',
-  },
-  {
-    id: 'seed_digital_arrest',
-    channel: 'SMS',
-    inputPreview:
-      'URGENT: This is CBI Officer Sharma. Your Aadhaar linked to crime narcotics parcel. Join Skype interrogation immediately.',
-    verdict: 'Potentially Fraudulent',
-    riskScore: 88,
-    scamCategory: 'voice_clone_digital_arrest',
-    sha256: '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
-    feedbackStatus: 'correct',
-    groundTruth: 'Potentially Fraudulent',
-    adminNote: 'Verified Digital Arrest video-call extortion script.',
-    devicePlatform: 'web',
-    createdAt: '2026-11-28T07:15:00.000Z',
-    source: 'session',
-  },
-  {
-    id: 'seed_social_clone',
-    channel: 'SMS',
-    inputPreview:
-      'Hey friend this is my new account follow me, my old Instagram got hacked. Need urgent ₹8,500 on UPI.',
-    verdict: 'Suspicious',
-    riskScore: 54,
-    scamCategory: 'social_impersonation_clone',
-    sha256: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
-    feedbackStatus: 'correct',
-    groundTruth: 'Suspicious',
-    adminNote: 'Verified cloned-profile solicitation.',
-    devicePlatform: 'web',
-    createdAt: '2026-11-28T06:50:00.000Z',
-    source: 'session',
-  },
-  {
-    id: 'seed_hdfc_safe',
-    channel: 'Email',
-    inputPreview:
-      'Subject: Your HDFC Bank Monthly e-Statement for account ending 4821 on https://hdfcbank.com. Do not share PIN or CVV.',
-    verdict: 'Safe',
-    riskScore: 0,
-    scamCategory: 'benign_communication',
-    sha256: '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae',
-    feedbackStatus: 'correct',
-    groundTruth: 'Safe',
-    adminNote: 'Verified benign official bank notice.',
-    devicePlatform: 'web',
-    createdAt: '2026-11-28T06:20:00.000Z',
-    source: 'session',
-  },
-];
-
 export default function App() {
-  const [activeTab, setActiveTab] = useState<PrimaryTab>('analyzer');
+  const { language, setLanguage, t, tVerdict } = useLanguage();
+  const [activeTab, setActiveTab] = useState<PrimaryTab>(() =>
+    typeof window !== 'undefined' && isPrivacyPath(window.location.pathname)
+      ? 'privacy'
+      : 'analyzer'
+  );
   const [linkKillerStep, setLinkKillerStep] = useState<1 | 2 | 3>(1);
   const [panicOpen, setPanicOpen] = useState(false);
-  const [language, setLanguage] = useState<SupportedLanguage>('en');
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -139,10 +91,11 @@ export default function App() {
   const [threatEngines, setThreatEngines] = useState<ThreatEngineStatusItem[]>([]);
   const enginesPopoverRef = useRef<HTMLDivElement | null>(null);
 
-  // Firebase Auth & Sync State
+  // Firebase Auth & Personal Sync State
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [firestoreScans, setFirestoreScans] = useState<HistoryRecordItem[]>([]);
+  const [tursoUserScans, setTursoUserScans] = useState<HistoryRecordItem[]>([]);
   const [firestoreRadar, setFirestoreRadar] = useState<RadarIndicatorItem[]>([]);
   const [pairedDevices, setPairedDevices] = useState<
     Array<{ id: string; platform: string; deviceName: string; appVersion: string }>
@@ -157,9 +110,8 @@ export default function App() {
     authenticated: false,
     adminUserId: null,
   });
-  const [serverAdminRecords, setServerAdminRecords] = useState<HistoryRecordItem[]>([]);
   const [publicRadar, setPublicRadar] = useState<RadarIndicatorItem[]>([]);
-  const [sessionScans, setSessionScans] = useState<HistoryRecordItem[]>(INITIAL_DEMO_RECORDS);
+  const [sessionScans, setSessionScans] = useState<HistoryRecordItem[]>([]);
 
   // 3D Pipeline & Chat Context State
   const [latestPosture, setLatestPosture] = useState<ThreatVerdict>('Potentially Fraudulent');
@@ -173,12 +125,40 @@ export default function App() {
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
+    const onPopState = () => {
+      if (isPrivacyPath(window.location.pathname)) {
+        setActiveTab('privacy');
+      } else {
+        setActiveTab((prev) => (prev === 'privacy' ? 'analyzer' : prev));
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('popstate', onPopState);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('popstate', onPopState);
     };
+  }, []);
+
+  const navigateTab = useCallback((tab: PrimaryTab, options?: { linkStep?: 1 | 2 | 3 }) => {
+    if (options?.linkStep) {
+      setLinkKillerStep(options.linkStep);
+    } else if (tab === 'matrix') {
+      setLinkKillerStep(1);
+    }
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      if (tab === 'privacy') {
+        if (!isPrivacyPath(window.location.pathname)) {
+          window.history.pushState({ tab: 'privacy' }, '', PRIVACY_ROUTE_PATH);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (isPrivacyPath(window.location.pathname)) {
+        window.history.pushState({ tab }, '', '/');
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -230,16 +210,8 @@ export default function App() {
           });
           if (storeRes.ok) {
             const store = (await storeRes.json()) as {
-              records?: HistoryRecordItem[];
               radar?: RadarIndicatorItem[];
             };
-            setServerAdminRecords(
-              (store.records || []).map((r) => ({
-                ...r,
-                groundTruth: (r.groundTruth || '') as ThreatVerdict | '',
-                source: 'server_admin',
-              }))
-            );
             if (store.radar) setPublicRadar(store.radar);
           }
         }
@@ -260,6 +232,35 @@ export default function App() {
     languageRef.current = language;
   }, [language]);
 
+  const loadTursoUserScans = useCallback(async (user: User) => {
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/user-scans', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { scans?: UserScanSummaryRow[] };
+      const mapped: HistoryRecordItem[] = (data.scans || []).map((row) => ({
+        id: row.id,
+        channel: row.scanType || 'Auto',
+        inputPreview: row.querySummary || '',
+        verdict: (row.verdict as ThreatVerdict) || 'Suspicious',
+        riskScore: Number(row.riskScore || 0),
+        scamCategory: 'user_scan_summary',
+        sha256: '—',
+        feedbackStatus: 'unreviewed',
+        groundTruth: '',
+        adminNote: '',
+        devicePlatform: 'web',
+        createdAt: row.createdAt || new Date().toISOString(),
+        source: 'turso_user',
+      }));
+      setTursoUserScans(mapped);
+    } catch {
+      // Offline / transient network error safely ignored
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -267,6 +268,7 @@ export default function App() {
       setFirebaseUser(user);
       setAuthReady(true);
       if (user && user.emailVerified) {
+        loadTursoUserScans(user);
         try {
           await upsertUserProfileAndDevice(user, languageRef.current);
         } catch (err) {
@@ -274,6 +276,7 @@ export default function App() {
         }
       } else {
         setFirestoreScans([]);
+        setTursoUserScans([]);
         setFirestoreRadar([]);
         setPairedDevices([]);
       }
@@ -282,18 +285,16 @@ export default function App() {
       active = false;
       unsub();
     };
-  }, []);
+  }, [loadTursoUserScans]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
 
-    const scansQuery = isGoogleAdmin
-      ? query(collection(db, 'scans'), orderBy('createdAt', 'desc'))
-      : query(
-          collection(db, 'scans'),
-          where('ownerId', '==', firebaseUser.uid),
-          orderBy('createdAt', 'desc')
-        );
+    const scansQuery = query(
+      collection(db, 'scans'),
+      where('ownerId', '==', firebaseUser.uid),
+      orderBy('createdAt', 'desc')
+    );
 
     const unsubScans = onSnapshot(
       scansQuery,
@@ -384,15 +385,17 @@ export default function App() {
     };
   }, [authReady, firebaseUser, isGoogleAdmin]);
 
-  const mergedRecords = useMemo(() => {
+  const personalRecords = useMemo(() => {
     const map = new Map<string, HistoryRecordItem>();
-    for (const r of sessionScans) map.set(r.id, r);
-    for (const r of serverAdminRecords) map.set(r.id, r);
+    for (const r of tursoUserScans) map.set(r.id, r);
     for (const r of firestoreScans) map.set(r.id, r);
+    for (const r of sessionScans) {
+      if (!map.has(r.id)) map.set(r.id, r);
+    }
     return Array.from(map.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-  }, [sessionScans, serverAdminRecords, firestoreScans]);
+  }, [tursoUserScans, firestoreScans, sessionScans]);
 
   const mergedRadar = useMemo(() => {
     const map = new Map<string, RadarIndicatorItem>();
@@ -448,17 +451,51 @@ export default function App() {
       } catch (err) {
         console.error('Firestore scan sync skipped:', err);
       }
-    }
 
-    if (serverAdminToken) {
-      fetch('/api/admin/records', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${serverAdminToken}`,
-        },
-        body: JSON.stringify(item),
-      }).catch(() => {});
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const resp = await fetch('/api/user-scans', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            id: entry.id,
+            scanType: entry.channel,
+            querySummary: entry.inputPreview,
+            verdict: entry.verdict,
+            riskScore: entry.riskScore,
+            createdAt: entry.createdAt,
+          }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { scan?: UserScanSummaryRow };
+          if (data.scan) {
+            const savedRow = data.scan;
+            setTursoUserScans((prev) => [
+              {
+                id: savedRow.id,
+                channel: savedRow.scanType,
+                inputPreview: savedRow.querySummary,
+                verdict: (savedRow.verdict as ThreatVerdict) || entry.verdict,
+                riskScore: Number(savedRow.riskScore || entry.riskScore),
+                scamCategory: entry.scamCategory,
+                sha256: entry.sha256,
+                feedbackStatus: 'unreviewed',
+                groundTruth: '',
+                adminNote: '',
+                devicePlatform: 'web',
+                createdAt: savedRow.createdAt,
+                source: 'turso_user',
+              },
+              ...prev.filter((p) => p.id !== savedRow.id),
+            ]);
+          }
+        }
+      } catch {
+        // Non-blocking fallback
+      }
     }
   };
 
@@ -466,8 +503,16 @@ export default function App() {
     try {
       await signInWithGoogleOAuth();
     } catch {
-      // Cancelled or blocked popup handled silently
+      // Popup closed or blocked by browser
     }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setSessionScans([]);
+    setTursoUserScans([]);
+    setFirestoreScans([]);
+    setLatestScanContext(null);
+    await signOutFirebase();
   };
 
   const handleAdminBootstrap = async (userId: string, password: string) => {
@@ -510,7 +555,6 @@ export default function App() {
 
   const handleAdminLogout = () => {
     setServerAdminToken(null);
-    setServerAdminRecords([]);
     setServerAdminStatus((prev) => ({ ...prev, authenticated: false, adminUserId: null }));
   };
 
@@ -530,7 +574,7 @@ export default function App() {
         r.id === record.id ? { ...r, feedbackStatus, groundTruth, adminNote } : r
       )
     );
-    setServerAdminRecords((prev) =>
+    setTursoUserScans((prev) =>
       prev.map((r) =>
         r.id === record.id ? { ...r, feedbackStatus, groundTruth, adminNote } : r
       )
@@ -544,32 +588,59 @@ export default function App() {
         adminNote,
       }).catch(() => {});
     }
-
-    if (serverAdminToken) {
-      await fetch(`/api/admin/records/${encodeURIComponent(record.id)}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${serverAdminToken}`,
-        },
-        body: JSON.stringify({ feedbackStatus, groundTruth, adminNote }),
-      }).catch(() => {});
-    }
   };
 
   const handleDeleteRecord = async (record: HistoryRecordItem) => {
     setSessionScans((prev) => prev.filter((r) => r.id !== record.id));
-    setServerAdminRecords((prev) => prev.filter((r) => r.id !== record.id));
+    setTursoUserScans((prev) => prev.filter((r) => r.id !== record.id));
 
-    if (record.source === 'firestore' && isGoogleAdmin) {
-      await deleteScanFirestore(record.id).catch(() => {});
+    if (firebaseUser?.emailVerified) {
+      if (record.source === 'firestore' || firestoreScans.some((r) => r.id === record.id)) {
+        await deleteScanFirestore(record.id).catch(() => {});
+      }
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        await fetch(`/api/user-scans/${encodeURIComponent(record.id)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+      } catch {
+        // Non-blocking fallback
+      }
     }
-    if (serverAdminToken) {
-      await fetch(`/api/admin/records/${encodeURIComponent(record.id)}`, {
+  };
+
+  const handleConfirmDeleteAccountAndData = async () => {
+    if (!firebaseUser) {
+      setDeleteAccountOpen(false);
+      return;
+    }
+    try {
+      const idToken = await firebaseUser.getIdToken(true);
+      const tursoResp = await fetch('/api/user/account', {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${serverAdminToken}` },
-      }).catch(() => {});
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!tursoResp.ok) {
+        const data = (await tursoResp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Could not remove synced account records.');
+      }
+    } catch (err) {
+      throw err instanceof Error
+        ? err
+        : new Error('Could not remove synced account records.');
     }
+
+    await deleteUserAccountAndData(firebaseUser);
+    setFirestoreScans([]);
+    setTursoUserScans([]);
+    setFirestoreRadar([]);
+    setPairedDevices([]);
+    setSessionScans([]);
+    setLatestScanContext(null);
+    setDeleteAccountOpen(false);
+    setAccountDeletedNotice(true);
+    navigateTab('analyzer');
   };
 
   const handleAddRadarIndicator = async (params: {
@@ -624,8 +695,8 @@ export default function App() {
           {/* Brand Logo -> Opens Dedicated Profile & Self-History Page */}
           <button
             type="button"
-            title="View your profile, personal scans & sign out"
-            onClick={() => setActiveTab('profile')}
+            title={t('brand.titleTip')}
+            onClick={() => navigateTab('profile')}
             className={`flex items-center gap-1.5 sm:gap-2.5 text-white font-display font-bold text-[13px] sm:text-base tracking-tight whitespace-nowrap shrink-0 order-1 rounded-xl px-1 sm:px-2 py-1 -ml-1 sm:-ml-2 transition-colors ${
               activeTab === 'profile'
                 ? 'bg-[#00F0FF]/12 ring-1 ring-[#00F0FF]/40'
@@ -635,7 +706,7 @@ export default function App() {
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#00F0FF]/12 border border-[#00F0FF]/40 flex items-center justify-center shrink-0">
               <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#00F0FF]" aria-hidden="true" />
             </div>
-            <span>Veridex Shield</span>
+            <span>{t('brand.name')}</span>
           </button>
 
           {/* 5 Clean Navigation Tabs */}
@@ -645,21 +716,18 @@ export default function App() {
           >
             {(
               [
-                ['analyzer', 'Scanner'],
-                ['social', 'Social Shield'],
-                ['matrix', 'Link Killer'],
-                ['pipeline3d', '3D Pipeline'],
-                ['history', 'History'],
+                ['analyzer', t('nav.scanner')],
+                ['social', t('nav.social')],
+                ['matrix', t('nav.matrix')],
+                ['pipeline3d', t('nav.pipeline3d')],
+                ['history', t('nav.history')],
               ] as const
             ).map(([tabId, label]) => (
               <button
                 key={tabId}
                 type="button"
-                onClick={() => {
-                  if (tabId === 'matrix') setLinkKillerStep(1);
-                  setActiveTab(tabId);
-                }}
-                className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                onClick={() => navigateTab(tabId)}
+                className={`px-2 sm:px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === tabId
                     ? 'bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/40'
                     : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
@@ -673,15 +741,15 @@ export default function App() {
             </span>
           </nav>
 
-          {/* Right Utilities: Install App + Language Switcher + Engines Popover Pill + Panic Mode */}
-          <div className="order-2 lg:order-3 flex items-center gap-1 sm:gap-2 shrink-0">
+          {/* Right Utilities: Install App + Google Sign In / Account + Language Switcher + Engines Popover Pill + Panic Mode */}
+          <div className="order-2 lg:order-3 flex items-center gap-1 sm:gap-1.5 shrink-0">
             {!isOnline && (
               <span
                 title="Offline Deterministic Mode Active"
                 className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-950/30 px-2 py-1 text-[11px] font-semibold text-amber-300"
               >
                 <WifiOff className="w-3 h-3" aria-hidden="true" />
-                <span className="hidden sm:inline">Offline</span>
+                <span className="hidden xl:inline">{t('header.offline')}</span>
               </span>
             )}
 
@@ -689,11 +757,29 @@ export default function App() {
               <PWAInstallButton variant="header" />
             </span>
 
+            {!firebaseUser ? (
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#00F0FF]/45 bg-[#00F0FF]/12 px-2 sm:px-2.5 py-1.5 text-xs font-bold text-[#00F0FF] hover:bg-[#00F0FF]/20 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>{t('header.signIn')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigateTab('profile')}
+                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>{firebaseUser.displayName?.split(' ')[0] || t('header.account')}</span>
+              </button>
+            )}
+
             <select
-              aria-label="Interface Language"
+              aria-label={t('header.interfaceLanguage')}
               value={language}
               onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
-              className="rounded-lg border border-white/15 bg-[#0B132B] px-1.5 sm:px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-[#00F0FF] focus:outline-none"
+              className="rounded-lg border border-white/15 bg-[#0B132B] px-1.5 sm:px-2 py-1.5 text-xs font-medium text-slate-200 focus:border-[#00F0FF] focus:outline-none"
             >
               {COMPACT_LANG_OPTIONS.map((opt) => (
                 <option key={opt.code} value={opt.code}>
@@ -708,17 +794,24 @@ export default function App() {
                 type="button"
                 onClick={() => setEnginesOpen((v) => !v)}
                 aria-expanded={enginesOpen}
-                aria-label="Live Safety Checks"
-                className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 sm:px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
+                aria-label={t('header.liveSafetyChecks')}
+                className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">
+                <span className="hidden xl:inline">
                   {activeLiveCount > 0
-                    ? `${activeLiveCount}/${totalEnginesCount} Live · All ${totalEnginesCount} Ready`
-                    : `All ${totalEnginesCount} Checks Ready`}
+                    ? t('header.checksLiveReady', { live: activeLiveCount, total: totalEnginesCount })
+                    : t('header.checksReady', { total: totalEnginesCount })}
+                </span>
+                <span className="hidden sm:inline xl:hidden tabular-nums">
+                  {activeLiveCount > 0
+                    ? t('header.checksLiveShort', { live: activeLiveCount, total: totalEnginesCount })
+                    : t('header.checksReadyShort', { total: totalEnginesCount })}
                 </span>
                 <span className="sm:hidden tabular-nums">
-                  {activeLiveCount > 0 ? `${activeLiveCount}/${totalEnginesCount}` : `${totalEnginesCount}/${totalEnginesCount}`}
+                  {activeLiveCount > 0
+                    ? `${activeLiveCount}/${totalEnginesCount}`
+                    : `${totalEnginesCount}/${totalEnginesCount}`}
                 </span>
                 <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-80" aria-hidden="true" />
               </button>
@@ -726,10 +819,10 @@ export default function App() {
               {enginesOpen && (
                 <div className="fixed inset-x-3 top-14 sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-84 rounded-2xl border border-[#00F0FF]/25 bg-[#09122B] p-3.5 shadow-2xl shadow-black/90 z-50 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                    <span className="text-xs font-bold text-white">Live Safety Checks</span>
+                    <span className="text-xs font-bold text-white">{t('header.liveSafetyChecks')}</span>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-[11px] font-mono text-[#00F0FF]">
-                        {activeLiveCount}/{totalEnginesCount} Live
+                        {t('header.checksLiveShort', { live: activeLiveCount, total: totalEnginesCount })}
                       </span>
                       <button
                         type="button"
@@ -771,12 +864,12 @@ export default function App() {
                           {eng.configured ? (
                             <>
                               <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                              Online
+                              {t('header.online')}
                             </>
                           ) : (
                             <>
                               <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                              Offline Ready
+                              {t('header.offlineReady')}
                             </>
                           )}
                         </span>
@@ -794,8 +887,8 @@ export default function App() {
               className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-[#FF2E63] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-white hover:bg-[#e11d52] transition-colors shadow-[0_0_16px_rgba(255,46,99,0.28)] whitespace-nowrap shrink-0"
             >
               <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
-              <span className="hidden min-[430px]:inline">Panic Mode</span>
-              <span className="min-[430px]:hidden">Panic</span>
+              <span className="hidden min-[430px]:inline">{t('header.panicMode')}</span>
+              <span className="min-[430px]:hidden">{t('header.panicShort')}</span>
             </button>
           </div>
         </div>
@@ -803,27 +896,38 @@ export default function App() {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6 sm:py-8 pb-24">
+        {accountDeletedNotice && (
+          <div
+            role="status"
+            className="mx-auto mb-5 max-w-4xl rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-200"
+          >
+            <span>{t('notice.accountDeleted')}</span>
+            <button
+              type="button"
+              onClick={() => setAccountDeletedNotice(false)}
+              aria-label="Dismiss deletion confirmation"
+              className="rounded-lg p-1 text-emerald-300 hover:bg-emerald-500/20"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {activeTab === 'analyzer' && (
           <AnalyzerWorkbench
             radarIndicators={radarStrings}
             language={language}
             onScanComplete={handleScanComplete}
-            onJumpToSocialShield={() => setActiveTab('social')}
-            onJumpToLinkKiller={() => {
-              setLinkKillerStep(2);
-              setActiveTab('matrix');
-            }}
+            onJumpToSocialShield={() => navigateTab('social')}
+            onJumpToLinkKiller={() => navigateTab('matrix', { linkStep: 2 })}
             onOpenPanicMode={() => setPanicOpen(true)}
           />
         )}
 
         {activeTab === 'social' && (
           <SocialShieldView
-            onGoToAnalyzer={() => setActiveTab('analyzer')}
-            onGoToBankFreeze={() => {
-              setLinkKillerStep(2);
-              setActiveTab('matrix');
-            }}
+            onGoToAnalyzer={() => navigateTab('analyzer')}
+            onGoToBankFreeze={() => navigateTab('matrix', { linkStep: 2 })}
           />
         )}
 
@@ -833,15 +937,11 @@ export default function App() {
           <div className="max-w-6xl mx-auto space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h1 className="text-xl sm:text-2xl font-bold text-white">
-                  How Veridex Protects You
-                </h1>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Spot the scam → Save proof → Stop the damage → Report safely
-                </p>
+                <h1 className="text-xl sm:text-2xl font-bold text-white">{t('p3d.title')}</h1>
+                <p className="text-xs text-slate-400 mt-0.5">{t('p3d.subtitle')}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-400">Preview risk level:</span>
+                <span className="text-slate-400">{t('p3d.previewLevel')}</span>
                 {(['Safe', 'Suspicious', 'Potentially Fraudulent'] as ThreatVerdict[]).map((p) => (
                   <button
                     key={p}
@@ -853,7 +953,7 @@ export default function App() {
                         : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/30'
                     }`}
                   >
-                    {p}
+                    {tVerdict(p)}
                   </button>
                 ))}
               </div>
@@ -869,30 +969,30 @@ export default function App() {
               {[
                 {
                   stage: 1,
-                  title: '01. Spot the Scam',
-                  desc: 'Checks SMS, forwards, links, payment screenshots, and .APK files across Indian languages.',
-                  action: 'Open Scanner',
+                  title: t('p3d.card1Title'),
+                  desc: t('p3d.card1Desc'),
+                  action: t('p3d.card1Cta'),
                   target: 'analyzer' as PrimaryTab,
                 },
                 {
                   stage: 2,
-                  title: '02. Save Proof',
-                  desc: 'Creates a SHA-256 file fingerprint and a clean PDF record right on your device.',
-                  action: 'Save Proof',
+                  title: t('p3d.card2Title'),
+                  desc: t('p3d.card2Desc'),
+                  action: t('p3d.card2Cta'),
                   target: 'analyzer' as PrimaryTab,
                 },
                 {
                   stage: 3,
-                  title: '03. Stop the Damage',
-                  desc: 'Quick steps to block morphed photos, draft bank-freeze emails, and secure hijacked accounts.',
-                  action: 'Open Link Killer',
+                  title: t('p3d.card3Title'),
+                  desc: t('p3d.card3Desc'),
+                  action: t('p3d.card3Cta'),
                   target: 'matrix' as PrimaryTab,
                 },
                 {
                   stage: 4,
-                  title: '04. Report Safely',
-                  desc: 'Direct links and helplines for 1930, cybercrime.gov.in, Chakshu & Tele-MANAS 14416.',
-                  action: 'Open Directory',
+                  title: t('p3d.card4Title'),
+                  desc: t('p3d.card4Desc'),
+                  action: t('p3d.card4Cta'),
                   target: 'history' as PrimaryTab,
                 },
               ].map((card) => (
@@ -906,7 +1006,7 @@ export default function App() {
                   <p className="text-xs text-slate-400 leading-relaxed">{card.desc}</p>
                   <button
                     type="button"
-                    onClick={() => setActiveTab(card.target)}
+                    onClick={() => navigateTab(card.target)}
                     className="text-xs font-semibold text-[#00F0FF] hover:underline"
                   >
                     {card.action} →
@@ -920,18 +1020,25 @@ export default function App() {
         {activeTab === 'history' && (
           <>
             <HistoryEvaluationResearchView
-              records={mergedRecords}
+              records={personalRecords}
               radarItems={mergedRadar}
               isGoogleSignedIn={Boolean(firebaseUser)}
               isGoogleAdmin={isGoogleAdmin}
               googleEmail={firebaseUser?.email || null}
               pairedDevices={pairedDevices}
               onGoogleSignIn={handleGoogleSignIn}
-              onGoogleSignOut={() => signOutFirebase()}
+              onGoogleSignOut={handleGoogleSignOut}
               onUpdateFeedback={handleUpdateFeedback}
               onDeleteRecord={handleDeleteRecord}
               onAddRadarIndicator={handleAddRadarIndicator}
               onDeleteRadarIndicator={handleDeleteRadarIndicator}
+              onRequestDeleteAccount={() => setDeleteAccountOpen(true)}
+              onOpenPrivacyPolicy={() => navigateTab('privacy')}
+              serverAdminToken={serverAdminToken}
+              serverAdminStatus={serverAdminStatus}
+              onAdminBootstrap={handleAdminBootstrap}
+              onAdminLogin={handleAdminLogin}
+              onAdminLogout={handleAdminLogout}
             />
             <ReviewsSection defaultAuthorName={firebaseUser?.displayName} />
           </>
@@ -945,11 +1052,23 @@ export default function App() {
             googleEmail={firebaseUser?.email || null}
             photoUrl={firebaseUser?.photoURL || null}
             pairedDevices={pairedDevices}
-            userRecords={[...firestoreScans, ...sessionScans]}
-            onGoogleSignIn={handleGoogleSignIn}
-            onGoogleSignOut={() => signOutFirebase()}
+            userRecords={personalRecords}
+            onOpenSignIn={handleGoogleSignIn}
+            onGoogleSignOut={handleGoogleSignOut}
             onDeleteRecord={handleDeleteRecord}
-            onBackToScanner={() => setActiveTab('analyzer')}
+            onRequestDeleteAccount={() => setDeleteAccountOpen(true)}
+            onOpenPrivacyPolicy={() => navigateTab('privacy')}
+            onBackToScanner={() => navigateTab('analyzer')}
+          />
+        )}
+
+        {activeTab === 'privacy' && (
+          <PrivacyPolicyView
+            isSignedIn={Boolean(firebaseUser)}
+            userEmail={firebaseUser?.email || null}
+            onBackToScanner={() => navigateTab('analyzer')}
+            onOpenProfile={() => navigateTab('profile')}
+            onRequestDeleteAccount={() => setDeleteAccountOpen(true)}
           />
         )}
       </main>
@@ -959,22 +1078,30 @@ export default function App() {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 pt-5 pb-20 sm:py-5 sm:pr-44 space-y-3 text-xs text-slate-400">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div>
-              Veridex Shield · Private, in-memory checks · Cyber Helpline:{' '}
-              <strong className="text-white">1930</strong> · Tele-MANAS:{' '}
-              <strong className="text-white">14416</strong>
+              {t('footer.helpline')} <strong className="text-white">1930</strong> ·{' '}
+              {t('footer.teleManas')} <strong className="text-white">14416</strong>
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>Keep unedited originals &amp; SHA-256 hashes when filing reports</span>
+              <span>{t('footer.keepOriginals')}</span>
               <span className="text-slate-600" aria-hidden="true">·</span>
-              <span className="font-medium text-slate-200">Built by Preetam Babaleshwar</span>
+              <span className="font-medium text-slate-200">{t('footer.builtBy')}</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateTab('privacy');
+                }}
+                className="text-slate-400 hover:text-[#00F0FF] underline decoration-white/20 underline-offset-2 transition-colors"
+              >
+                {t('footer.privacyPolicy')}
+              </a>
             </div>
           </div>
 
           <div className="border-t border-white/8 pt-3 text-[11px] sm:text-xs text-slate-400 leading-relaxed">
-            <span className="font-semibold text-slate-200">About the Builder:</span>{' '}
-            Veridex Shield was created by Preetam Babaleshwar to help everyday people and families
-            stay safe from digital blackmail, fake arrest calls, and online scams—giving anyone a
-            calm, honest first check and clear next steps before fear or urgency takes over.
+            <span className="font-semibold text-slate-200">{t('footer.aboutTitle')}</span>{' '}
+            {t('footer.aboutBody')}
           </div>
         </div>
       </footer>
@@ -986,15 +1113,21 @@ export default function App() {
         onChangeLanguage={setLanguage}
       />
 
+      <DeleteAccountModal
+        open={deleteAccountOpen}
+        userEmail={firebaseUser?.email || null}
+        syncedScansCount={Math.max(firestoreScans.length, tursoUserScans.length)}
+        onClose={() => setDeleteAccountOpen(false)}
+        onConfirmDelete={handleConfirmDeleteAccountAndData}
+        onOpenPrivacyPolicy={() => navigateTab('privacy')}
+      />
+
       <SupportChatDrawer
         uiLanguage={language}
         onChangeLanguage={setLanguage}
-        activeTab={activeTab}
+        activeTab={activeTab === 'privacy' ? 'analyzer' : activeTab}
         latestScan={latestScanContext}
-        onNavigateTab={(tab) => {
-          if (tab === 'matrix') setLinkKillerStep(2);
-          setActiveTab(tab);
-        }}
+        onNavigateTab={(tab) => navigateTab(tab, tab === 'matrix' ? { linkStep: 2 } : undefined)}
       />
     </div>
   );

@@ -176,21 +176,27 @@ export function buildDeterministicChatReply(params: {
 
   const lower = message.toLowerCase();
 
-  // Detect Kanglish / Kannada / Hindi greetings or requests to respond in regional language
+  // Detect regional script cues or explicit UI language selection
   const wantsKannada = uiLanguage === 'kn' || /[\u0C80-\u0CFF]|\b(kannada|kanglish|maadi|helri|beku)\b/i.test(lower);
   const wantsHindi = uiLanguage === 'hi' || /[\u0900-\u097F]|\b(hindi|hinglish|batao|madad|kya karu)\b/i.test(lower);
+  const wantsTamil = uiLanguage === 'ta' || /[\u0B80-\u0BFF]/i.test(lower);
+  const wantsTelugu = uiLanguage === 'te' || /[\u0C00-\u0C7F]/i.test(lower);
+  const wantsMarathi = uiLanguage === 'mr';
+  const wantsBengali = uiLanguage === 'bn' || /[\u0980-\u09FF]/i.test(lower);
 
   const hasFollowUpCue =
-    /\b(this|what|now|do|help|already|clicked|next|step)\b|ಏನು|ಮಾಡ|ಹೇಗೆ|क्या|कैसे|करूं|करें/i.test(lower);
+    /\b(this|what|now|do|help|already|clicked|next|step)\b|ಏನು|ಮಾಡ|ಹೇಗೆ|क्या|कैसे|करूं|करें|என்ன|செய்ய|ఏమి|చేయాలి|काय|कसे|কি|করব/i.test(
+      lower
+    );
 
   const isDigitalArrest =
-    /\b(digital arrest|police|cbi|customs|ncb|ed|trai|parcel|video call|skype|warrant)\b|ಪೊಲೀಸ್|ಸಿಬಿಐ|ಕಸ್ಟಮ್ಸ್|ಪಾರ್ಸೆಲ್|ವೀಡಿಯೊ|पुलिस|कस्टम्स|अरेस्ट/i.test(
+    /\b(digital arrest|police|cbi|customs|ncb|ed|trai|parcel|video call|skype|warrant)\b|ಪೊಲೀಸ್|ಸಿಬಿಐ|ಕಸ್ಟಮ್ಸ್|ಪಾರ್ಸೆಲ್|ವೀಡಿಯೊ|पुलिस|कस्टम्स|अरेस्ट|போலீஸ்|சிபிஐ|கஸ்டம்ஸ்|పోలీస్|సీబీఐ|ಕಸ್ಟಮ್ಸ್|পুলিশ|সিবিআই/i.test(
       lower
     ) ||
     (latestScan?.scamCategory === 'voice_clone_digital_arrest' && hasFollowUpCue);
 
   const isMoneyOrClicked =
-    /\b(clicked|lost money|paid|debited|upi|utr|bank|freeze|scam link|transfer|autopay|mandate)\b|ಹಣ|ಲಿಂಕ್|ಬ್ಯಾಂಕ್|पैसे|लिंक|बैंक/i.test(
+    /\b(clicked|lost money|paid|debited|upi|utr|bank|freeze|scam link|transfer|autopay|mandate)\b|ಹಣ|ಲಿಂಕ್|ಬ್ಯಾಂಕ್|पैसे|लिंक|बैंक|பணம்|லிங்க்|வங்கி|డబ్బు|లింక్|బ్యాంక్|पैसे|बँक|টাকা|লিংক|ব্যাংক/i.test(
       lower
     ) ||
     ((latestScan?.scamCategory === 'upi_phishing_bank_fraud' ||
@@ -225,6 +231,16 @@ export function buildDeterministicChatReply(params: {
     return 'Veridex Shield ಬಳಸಲು: Scanner ನಲ್ಲಿ ಅನುಮಾನಾಸ್ಪದ SMS, ಲಿಂಕ್, ಸ್ಕ್ರೀನ್‌ಶಾಟ್ ಅಥವಾ .APK ಹಾಕಿ ಪರಿಶೀಲಿಸಿ. ನಕಲಿ ಖಾತೆಗಳಿಗೆ Social Shield ಮತ್ತು ಬ್ಯಾಂಕ್ ಫ್ರೀಜ್‌ಗೆ Link Killer ಬಳಸಿ. ತುರ್ತು ಸಹಾಯಕ್ಕಾಗಿ 1930 ಗೆ ಕರೆ ಮಾಡಿ ಅಥವಾ cybercrime.gov.in ತೆರೆಯಿರಿ.';
   }
 
+  if (wantsMarathi) {
+    if (isDigitalArrest) {
+      return 'शांत राहा — भारतीय पोलीस, CBI किंवा कस्टम्स कधीही व्हिडिओ कॉलवर अटक करत नाहीत.\n1. ताबडतोब व्हिडिओ कॉल बंद करा आणि स्क्रीन-शेअरिंग अ‍ॅप्स बंद करा.\n2. कोणतेही पैसे, OTP किंवा UPI पिन शेअर करू नका.\n3. कॉलरची तक्रार Sanchar Saathi Chakshu वर करा आणि cybercrime.gov.in किंवा 1930 वर तक्रार नोंदवा.';
+    }
+    if (isMoneyOrClicked) {
+      return 'ताबडतोब ही पावले उचला:\n1. पैसे गेले असल्यास पहिल्या तासात 1930 वर कॉल करा.\n2. तुमच्या 12-अंकी UTR सह बँक फ्रीझ ईमेल तयार करण्यासाठी Link Killer उघडा आणि UPI AutoPay बंद करा.\n3. पुराव्यासह cybercrime.gov.in वर तक्रार नोंदवा.';
+    }
+    return 'Veridex Shield वापरण्यासाठी: Scanner मध्ये संशयास्पद SMS, लिंक, स्क्रीनशॉट किंवा .APK तपासा. हॅक झालेल्या खात्यांसाठी Social Shield आणि बँक फ्रीझसाठी Link Killer वापरा. आपत्कालीन मदतीसाठी 1930 वर कॉल करा किंवा cybercrime.gov.in उघडा.';
+  }
+
   if (wantsHindi) {
     if (isDigitalArrest) {
       return 'शांत रहें — भारतीय पुलिस, CBI या कस्टम्स कभी वीडियो कॉल पर गिरफ्तारी या ज़मानत नहीं करते।\n1. तुरंत कॉल काटें और स्क्रीन-शेयरिंग ऐप (AnyDesk/TeamViewer) बंद करें।\n2. कोई पैसा, OTP या UPI PIN न भेजें।\n3. उस नंबर को Sanchar Saathi Chakshu पर रिपोर्ट करें और cybercrime.gov.in या 1930 पर शिकायत दर्ज करें।';
@@ -233,6 +249,36 @@ export function buildDeterministicChatReply(params: {
       return 'तुरंत यह कदम उठाएं:\n1. यदि पैसे कट गए हैं, तो तुरंत 1930 हेल्पलाइन पर कॉल करें।\n2. अपने 12-अंकों के UTR के साथ बैंक फ्रीज़ ईमेल भेजने के लिए Link Killer खोलें और UPI AutoPay रद्द करें।\n3. प्रमाण PDF के साथ cybercrime.gov.in पर शिकायत दर्ज करें।';
     }
     return 'Veridex Shield का उपयोग करने के लिए Scanner में संदिग्ध संदेश, लिंक, स्क्रीनशॉट या .APK जांचें। हैक/क्लोन खाते के लिए Social Shield और बैंक फ्रीज़ के लिए Link Killer खोलें। आपातकाल में 1930 पर कॉल करें या cybercrime.gov.in का उपयोग करें।';
+  }
+
+  if (wantsTamil) {
+    if (isDigitalArrest) {
+      return 'அமைதியாக இருங்கள் — இந்திய காவல்துறை, CBI அல்லது சுங்கத்துறை வீடியோ காலில் யாரையும் கைது செய்யாது.\n1. உடனடியாக அழைப்பைத் துண்டித்து AnyDesk போன்ற செயலிகளை மூடவும்.\n2. பணம், OTP அல்லது UPI PIN எதையும் பகிர வேண்டாம்.\n3. Sanchar Saathi Chakshu இல் புகார் செய்து 1930 அல்லது cybercrime.gov.in ஐத் தொடர்பு கொள்ளுங்கள்.';
+    }
+    if (isMoneyOrClicked) {
+      return 'உடனடியாக இந்தப் படிகளைப் பின்பற்றவும்:\n1. பணம் கழிக்கப்பட்டால் முதல் மணி நேரத்திற்குள் 1930 என்ற எண்ணிற்கு அழைக்கவும்.\n2. உங்கள் UTR உடன் வங்கி முடக்க மின்னஞ்சல் அனுப்ப Link Killer ஐத் திறந்து UPI AutoPay ஐ ரத்து செய்யவும்.\n3. cybercrime.gov.in இல் புகார் பதிவு செய்யவும்.';
+    }
+    return 'Veridex Shield பயன்படுத்த: Scanner இல் சந்தேகமான SMS, இணைப்பு, ஸ்கிரீன்ஷாட் அல்லது .APK ஐச் சரிபார்க்கவும். ஹேக் ஆன கணக்கிற்கு Social Shield மற்றும் வங்கி முடக்கத்திற்கு Link Killer ஐப் பயன்படுத்தவும். அவசர உதவிக்கு 1930 அல்லது cybercrime.gov.in ஐப் பயன்படுத்தவும்.';
+  }
+
+  if (wantsTelugu) {
+    if (isDigitalArrest) {
+      return 'శాంతంగా ఉండండి — భారత పోలీసులు, CBI లేదా కస్టమ్స్ ఎప్పుడూ వీడియో కాల్‌లో అరెస్ట్ చేయరు.\n1. వెంటనే వీడియో కాల్ కట్ చేసి స్క్రీన్-షేరింగ్ యాప్‌లను మూసివేయండి.\n2. డబ్బు, OTP లేదా UPI PIN ఎవరికీ పంపవద్దు.\n3. Sanchar Saathi Chakshu లో నంబర్‌ను రిపోర్ట్ చేసి 1930 లేదా cybercrime.gov.in లో ఫిర్యాదు చేయండి.';
+    }
+    if (isMoneyOrClicked) {
+      return 'వెంటనే ఈ చర్యలు తీసుకోండి:\n1. డబ్బు పోయినట్లయితే గోల్డెన్ అవర్‌లో 1930 కి కాల్ చేయండి.\n2. మీ UTR నంబర్‌తో బ్యాంక్ ఫ్రీజ్ ఇమెయిల్ పంపడానికి Link Killer తెరవండి మరియు UPI AutoPay ని రద్దు చేయండి.\n3. cybercrime.gov.in లో అధికారిక ఫిర్యాదు నమోదు చేయండి.';
+    }
+    return 'Veridex Shield వాడటానికి: Scanner లో అనుమానాస్పద SMS, లింక్, స్క్రీన్‌షాట్ లేదా .APK ను తనిఖీ చేయండి. హ్యాక్ అయిన ఖాతాలకు Social Shield మరియు బ్యాంక్ ఫ్రీజ్ కోసం Link Killer ఉపయోగించండి. అత్యవసర సహాయానికి 1930 కు కాల్ చేయండి లేదా cybercrime.gov.in తెరవండి.';
+  }
+
+  if (wantsBengali) {
+    if (isDigitalArrest) {
+      return 'শান্ত থাকুন — ভারতীয় পুলিশ, CBI বা কাস্টমস কখনো ভিডিও কলে ডিজিটাল অ্যারেস্ট করে না।\n1. অবিলম্বে ভিডিও কল কেটে দিন এবং স্ক্রিন-শেয়ারিং অ্যাপ বন্ধ করুন।\n2. কোনো টাকা, OTP বা UPI পিন শেয়ার করবেন না।\n3. Sanchar Saathi Chakshu-তে নম্বরটি রিপোর্ট করুন এবং 1930 বা cybercrime.gov.in-এ অভিযোগ জানান।';
+    }
+    if (isMoneyOrClicked) {
+      return 'অবিলম্বে এই পদক্ষেপগুলো নিন:\n1. টাকা কেটে গেলে গোল্ডেন আওয়ারের মধ্যে 1930 নম্বরে কল করুন।\n2. আপনার UTR নম্বরসহ ব্যাংক ফ্রিজ ইমেইল পাঠাতে Link Killer খুলুন এবং UPI AutoPay বাতিল করুন।\n3. cybercrime.gov.in-এ আনুষ্ঠানিক অভিযোগ দায়ের করুন।';
+    }
+    return 'Veridex Shield ব্যবহার করতে: Scanner-এ সন্দেহজনক SMS, লিংক, স্ক্রিনশট বা .APK যাচাই করুন। হ্যাক হওয়া অ্যাকাউন্টের জন্য Social Shield এবং ব্যাংক ফ্রিজের জন্য Link Killer ব্যবহার করুন। জরুরি সহায়তার জন্য 1930-এ কল করুন বা cybercrime.gov.in খুলুন।';
   }
 
   if (isDigitalArrest) {

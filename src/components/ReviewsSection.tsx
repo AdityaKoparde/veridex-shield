@@ -1,12 +1,23 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, MessageSquarePlus, Star } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  MessageSquarePlus,
+  Star,
+} from 'lucide-react';
+import { auth } from '../firebase';
+import {
+  MAX_REVIEW_COMMENT_LENGTH,
   REVIEW_CATEGORIES,
+  REVIEWS_PAGE_SIZE,
   validateReviewPayload,
   type ReviewCategory,
   type ReviewSummary,
   type UserReview,
 } from '../utils/reviews';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface ReviewsSectionProps {
   defaultAuthorName?: string | null;
@@ -30,8 +41,18 @@ function StarRow({ rating, size = 'sm' }: { rating: number; size?: 'sm' | 'md' }
 }
 
 export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorName }) => {
+  const { t, tCategory, language } = useLanguage();
+
   const [reviews, setReviews] = useState<UserReview[]>([]);
-  const [summary, setSummary] = useState<ReviewSummary>({ totalCount: 0, averageRating: 0 });
+  const [summary, setSummary] = useState<ReviewSummary>({
+    totalCount: 0,
+    averageRating: 0,
+    page: 1,
+    pageSize: REVIEWS_PAGE_SIZE,
+    totalPages: 1,
+  });
+  const [page, setPage] = useState(1);
+  const [hasExistingReview, setHasExistingReview] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -41,7 +62,7 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
-  const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [submitNotice, setSubmitNotice] = useState('');
 
   useEffect(() => {
     if (defaultAuthorName && !authorName.trim()) {
@@ -49,37 +70,65 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
     }
   }, [defaultAuthorName]);
 
-  const loadReviews = async () => {
-    setLoading(true);
-    setLoadError('');
+  const getTokenSafe = useCallback(async (forceRefresh = false): Promise<string | null> => {
     try {
-      const resp = await fetch('/api/reviews');
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      const data = (await resp.json()) as {
-        reviews?: UserReview[];
-        summary?: ReviewSummary;
-      };
-      setReviews(Array.isArray(data.reviews) ? data.reviews : []);
-      if (data.summary) {
-        setSummary(data.summary);
-      }
+      const user = auth.currentUser;
+      if (!user) return null;
+      return await user.getIdToken(forceRefresh);
     } catch {
-      setLoadError('Unable to load community reviews right now.');
-    } finally {
-      setLoading(false);
+      return null;
     }
-  };
+  }, []);
+
+  const loadReviews = useCallback(
+    async (targetPage = page) => {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const token = await getTokenSafe(false);
+        const resp = await fetch(`/api/reviews?page=${targetPage}&limit=${REVIEWS_PAGE_SIZE}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          credentials: 'same-origin',
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const data = (await resp.json()) as {
+          reviews?: UserReview[];
+          summary?: ReviewSummary;
+          myReview?: UserReview | null;
+        };
+        setReviews(Array.isArray(data.reviews) ? data.reviews : []);
+        if (data.summary) {
+          setSummary(data.summary);
+          setPage(data.summary.page);
+        }
+        if (data.myReview) {
+          setHasExistingReview(true);
+          setAuthorName((prev) => prev || data.myReview!.authorName);
+          setRating(data.myReview.rating);
+          setCategory(data.myReview.category);
+          setComment((prev) => prev || data.myReview!.comment);
+        } else {
+          setHasExistingReview(false);
+        }
+      } catch {
+        setLoadError(t('rev.loadErr'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [page, getTokenSafe, t]
+  );
 
   useEffect(() => {
-    void loadReviews();
-  }, []);
+    void loadReviews(page);
+  }, [page]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFormError('');
-    setSubmitSuccess(false);
+    setSubmitNotice('');
 
     const validated = validateReviewPayload({
       authorName,
@@ -94,14 +143,33 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
 
     setSubmitting(true);
     try {
-      const resp = await fetch('/api/reviews', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(validated.data),
-      });
+      const postWithToken = async (tok: string | null) =>
+        fetch('/api/reviews', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify(validated.data),
+        });
+
+      let token = await getTokenSafe(false);
+      let resp = await postWithToken(token);
+
+      // Auto-refresh expired Firebase token or fall back cleanly so signed-in/guest submissions never fail
+      if (resp.status === 401) {
+        token = await getTokenSafe(true);
+        resp = await postWithToken(token);
+        if (resp.status === 401) {
+          resp = await postWithToken(null);
+        }
+      }
+
       const data = (await resp.json().catch(() => ({}))) as {
         review?: UserReview;
         summary?: ReviewSummary;
+        updated?: boolean;
         error?: string;
       };
       if (!resp.ok || !data.review) {
@@ -109,23 +177,11 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
         return;
       }
 
-      setReviews((prev) => [data.review!, ...prev]);
-      if (data.summary) {
-        setSummary(data.summary);
-      } else {
-        setSummary((prev) => {
-          const nextCount = prev.totalCount + 1;
-          const nextAvg =
-            Math.round(((prev.averageRating * prev.totalCount + data.review!.rating) / nextCount) * 10) /
-            10;
-          return { totalCount: nextCount, averageRating: nextAvg };
-        });
-      }
-
-      setComment('');
-      setRating(5);
-      setSubmitSuccess(true);
-      window.setTimeout(() => setSubmitSuccess(false), 4000);
+      setHasExistingReview(true);
+      setPage(1);
+      await loadReviews(1);
+      setSubmitNotice(data.updated ? t('rev.successUpdated') : t('rev.successPosted'));
+      window.setTimeout(() => setSubmitNotice(''), 4500);
     } catch {
       setFormError('Network error while saving your review. Please retry.');
     } finally {
@@ -135,18 +191,16 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
 
   return (
     <section
-      aria-label="Community Reviews"
+      aria-label={t('rev.title')}
       className="max-w-6xl mx-auto mt-8 pt-8 border-t border-white/10 space-y-6"
     >
       {/* Section Header & Rating Summary */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-            Community Reviews
+            {t('rev.title')}
           </h2>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Honest feedback from people who used Veridex Shield to check sketchy messages, links, and calls.
-          </p>
+          <p className="text-xs sm:text-sm text-slate-400 mt-1">{t('rev.subtitle')}</p>
         </div>
 
         <div className="inline-flex items-center gap-3 rounded-xl border border-white/12 bg-[#09122B]/80 px-4 py-2.5 self-start sm:self-auto shrink-0">
@@ -159,26 +213,31 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
           </div>
           <span className="h-4 w-px bg-white/15" aria-hidden="true" />
           <span className="text-xs font-medium text-slate-300 tabular-nums">
-            {summary.totalCount} {summary.totalCount === 1 ? 'review' : 'reviews'}
+            {summary.totalCount}{' '}
+            {summary.totalCount === 1 ? t('rev.reviewSingular') : t('rev.reviewPlural')}
           </span>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Submit Review Form */}
+        {/* Submit / Update Review Form */}
         <form
           onSubmit={handleSubmit}
           noValidate
           className="lg:col-span-5 hud-card rounded-2xl p-5 space-y-4"
         >
-          <div className="flex items-center gap-2 text-sm font-bold text-white">
-            <MessageSquarePlus className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
-            <span>Leave a Review</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <MessageSquarePlus className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
+              <span>{hasExistingReview ? t('rev.updateTitle') : t('rev.leaveTitle')}</span>
+            </div>
           </div>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed">{t('rev.onePerUserHint')}</p>
 
           <div className="space-y-1.5">
             <label htmlFor="review-author-name" className="block text-xs font-medium text-slate-300">
-              Your Name
+              {t('rev.yourName')}
             </label>
             <input
               id="review-author-name"
@@ -186,7 +245,7 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
               value={authorName}
               onChange={(e) => setAuthorName(e.target.value)}
               maxLength={60}
-              placeholder="e.g., Priya Sharma"
+              placeholder={t('rev.namePlaceholder')}
               className="w-full rounded-xl border border-white/15 bg-[#060B19]/80 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#00F0FF] focus:outline-none"
             />
           </div>
@@ -194,7 +253,7 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <span id="review-rating-label" className="block text-xs font-medium text-slate-300">
-                Rating
+                {t('rev.rating')}
               </span>
               <div
                 role="radiogroup"
@@ -231,7 +290,7 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
 
             <div className="space-y-1.5">
               <label htmlFor="review-category" className="block text-xs font-medium text-slate-300">
-                Feature Used
+                {t('rev.featureUsed')}
               </label>
               <select
                 id="review-category"
@@ -241,7 +300,7 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
               >
                 {REVIEW_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
-                    {cat}
+                    {tCategory(cat)}
                   </option>
                 ))}
               </select>
@@ -251,19 +310,23 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="review-comment" className="font-medium text-slate-300">
-                Experience &amp; Feedback
+                {t('rev.feedbackLabel')}
               </label>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                {comment.length}/600
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  comment.length >= MAX_REVIEW_COMMENT_LENGTH ? 'text-amber-300' : 'text-slate-500'
+                }`}
+              >
+                {comment.length}/{MAX_REVIEW_COMMENT_LENGTH}
               </span>
             </div>
             <textarea
               id="review-comment"
               rows={3}
               value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              maxLength={600}
-              placeholder="Did Veridex Shield help you verify a message, block a scam link, or stay safe?"
+              onChange={(e) => setComment(e.target.value.slice(0, MAX_REVIEW_COMMENT_LENGTH))}
+              maxLength={MAX_REVIEW_COMMENT_LENGTH}
+              placeholder={t('rev.feedbackPlaceholder')}
               className="w-full resize-none rounded-xl border border-white/15 bg-[#060B19]/80 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#00F0FF] focus:outline-none"
             />
           </div>
@@ -274,13 +337,13 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
             </p>
           )}
 
-          {submitSuccess && (
+          {submitNotice && (
             <p
               role="status"
               className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300"
             >
               <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Thanks! Your review is live and saved.</span>
+              <span>{submitNotice}</span>
             </p>
           )}
 
@@ -290,11 +353,17 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
             className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#00F0FF] px-4 py-2.5 text-sm font-bold text-[#060B19] hover:bg-[#47f4ff] transition-colors disabled:opacity-60 disabled:cursor-wait"
           >
             {submitting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-            <span>{submitting ? 'Posting Review...' : 'Post Review'}</span>
+            <span>
+              {submitting
+                ? t('rev.posting')
+                : hasExistingReview
+                  ? t('rev.updateBtn')
+                  : t('rev.postBtn')}
+            </span>
           </button>
         </form>
 
-        {/* Submitted Reviews Feed */}
+        {/* Submitted Reviews Feed (Paginated, 20 per page) */}
         <div className="lg:col-span-7 space-y-3">
           {loading ? (
             <div className="space-y-3" aria-label="Loading reviews">
@@ -314,66 +383,94 @@ export const ReviewsSection: React.FC<ReviewsSectionProps> = ({ defaultAuthorNam
               <p className="text-xs sm:text-sm text-[#FF8AA8]">{loadError}</p>
               <button
                 type="button"
-                onClick={() => void loadReviews()}
+                onClick={() => void loadReviews(page)}
                 className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-white hover:border-[#00F0FF]/50 hover:text-[#00F0FF]"
               >
-                Retry
+                {t('rev.retry')}
               </button>
             </div>
           ) : reviews.length === 0 ? (
             <div className="hud-card rounded-2xl p-6 text-center space-y-1.5">
-              <p className="text-sm font-semibold text-white">No reviews yet</p>
-              <p className="text-xs text-slate-400">
-                Used the scanner or recovery tools? Leave the first note to help others know what to expect.
-              </p>
+              <p className="text-sm font-semibold text-white">{t('rev.noReviews')}</p>
+              <p className="text-xs text-slate-400">{t('rev.noReviewsDesc')}</p>
             </div>
           ) : (
-            <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
-              {reviews.map((rev) => {
-                const initial = rev.authorName.trim().charAt(0).toUpperCase() || 'U';
-                const formattedDate = (() => {
-                  const parsed = Date.parse(rev.createdAt);
-                  if (Number.isNaN(parsed)) return '';
-                  return new Date(parsed).toLocaleDateString('en-IN', {
-                    day: 'numeric',
-                    month: 'short',
-                    year: 'numeric',
-                  });
-                })();
+            <>
+              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                {reviews.map((rev) => {
+                  const initial = rev.authorName.trim().charAt(0).toUpperCase() || 'U';
+                  const formattedDate = (() => {
+                    const parsed = Date.parse(rev.updatedAt || rev.createdAt);
+                    if (Number.isNaN(parsed)) return '';
+                    return new Date(parsed).toLocaleDateString(
+                      language === 'en' ? 'en-IN' : `${language}-IN`,
+                      {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      }
+                    );
+                  })();
 
-                return (
-                  <article
-                    key={rev.id}
-                    className="hud-card rounded-2xl p-4 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="w-8 h-8 rounded-lg bg-[#00F0FF]/12 border border-[#00F0FF]/35 flex items-center justify-center text-xs font-bold text-[#00F0FF] shrink-0"
-                          aria-hidden="true"
-                        >
-                          {initial}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-white truncate">
-                            {rev.authorName}
+                  return (
+                    <article key={rev.id} className="hud-card rounded-2xl p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className="w-8 h-8 rounded-lg bg-[#00F0FF]/12 border border-[#00F0FF]/35 flex items-center justify-center text-xs font-bold text-[#00F0FF] shrink-0"
+                            aria-hidden="true"
+                          >
+                            {initial}
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate">
-                            {rev.category}
-                            {formattedDate ? ` · ${formattedDate}` : ''}
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-white truncate">
+                              {rev.authorName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {tCategory(rev.category)}
+                              {formattedDate ? ` · ${formattedDate}` : ''}
+                            </div>
                           </div>
                         </div>
+                        <StarRow rating={rev.rating} />
                       </div>
-                      <StarRow rating={rev.rating} />
-                    </div>
 
-                    <p className="text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
-                      {rev.comment}
-                    </p>
-                  </article>
-                );
-              })}
-            </div>
+                      <p className="text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                        {rev.comment}
+                      </p>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {summary.totalPages > 1 && (
+                <div className="flex items-center justify-between gap-3 pt-1 text-xs text-slate-400">
+                  <span>
+                    {t('rev.pageOf', { page: summary.page, total: summary.totalPages })}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={summary.page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 disabled:opacity-40 hover:border-[#00F0FF]/50"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('rev.prevPage')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={summary.page >= summary.totalPages}
+                      onClick={() => setPage((p) => Math.min(summary.totalPages, p + 1))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 disabled:opacity-40 hover:border-[#00F0FF]/50"
+                    >
+                      <span>{t('rev.nextPage')}</span>
+                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

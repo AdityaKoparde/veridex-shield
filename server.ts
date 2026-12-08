@@ -15,15 +15,149 @@ import {
   type LatestScanContext,
 } from './src/utils/chatSupport';
 import {
+  MAX_QUERY_SUMMARY_LENGTH,
+  REVIEWS_PAGE_SIZE,
+  groupUserScansByUser,
   isValidReviewCategory,
+  summarizeQueryText,
   validateReviewPayload,
+  type AdminUserReview,
   type ReviewSummary,
+  type TursoStorageStats,
   type UserReview,
+  type UserScanSummaryRow,
 } from './src/utils/reviews';
 import type { SupportedLanguage } from './src/data/veridexData';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const FIREBASE_PROJECT_ID = (() => {
+  if (process.env.FIREBASE_PROJECT_ID?.trim()) {
+    return process.env.FIREBASE_PROJECT_ID.trim();
+  }
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return parsed.projectId?.trim() || '';
+  } catch {
+    return '';
+  }
+})();
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (cachedFirebaseCerts && cachedFirebaseCerts.expiresAt > Date.now()) {
+    return cachedFirebaseCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(5000) }
+  );
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Firebase public certs: HTTP ${resp.status}`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  cachedFirebaseCerts = {
+    certs,
+    expiresAt: Date.now() + maxAgeSec * 1000,
+  };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser | null> {
+  if (!idToken || !FIREBASE_PROJECT_ID) return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      name?: string;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      payload.aud !== FIREBASE_PROJECT_ID ||
+      payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}` ||
+      !payload.sub ||
+      typeof payload.sub !== 'string' ||
+      payload.sub.length > 128 ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      typeof payload.iat !== 'number' ||
+      payload.iat > nowSec + 300
+    ) {
+      return null;
+    }
+
+    const certs = await getFirebasePublicCerts();
+    const pem = certs[header.kid];
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signatureValid = verifier.verify(pem, Buffer.from(sigB64, 'base64url'));
+    if (!signatureValid) return null;
+
+    return {
+      uid: payload.sub,
+      name: typeof payload.name === 'string' ? payload.name.trim().slice(0, 80) : '',
+      email: typeof payload.email === 'string' ? payload.email.trim().slice(0, 160) : '',
+      emailVerified: Boolean(payload.email_verified),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function extractBearerToken(req: Request): string {
+  const header = req.headers.authorization || '';
+  return header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+}
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(__dirname, '.veridex-data');
@@ -1059,7 +1193,12 @@ async function generateAnalyzeWithRetryAndFallback(
 }
 
 function getAllowedOrigins(req: Request): Set<string> {
-  const allowed = new Set<string>(['http://localhost:3000', 'http://127.0.0.1:3000']);
+  const allowed = new Set<string>([
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'https://verdixshield.in',
+    'https://www.verdixshield.in',
+  ]);
   const appUrl = getEnvSecret('APP_URL');
   if (appUrl) {
     try {
@@ -1116,7 +1255,7 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // HTTP Security Headers (preserving AI Studio iframe compatibility & Firebase OAuth popups)
+  // HTTP Security Headers (preserving AI Studio iframe compatibility & Firebase OAuth)
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -1186,72 +1325,185 @@ async function startServer() {
     }
   }
 
-  let reviewsDbClient: LibsqlClient | null = null;
-  let reviewsSchemaReady: Promise<void> | null = null;
+  let appDbClient: LibsqlClient | null = null;
+  let appDbBackend: 'turso' | 'local_libsql' = 'local_libsql';
+  let appSchemaReady: Promise<void> | null = null;
 
-  const getReviewsDb = async (): Promise<LibsqlClient> => {
-    if (!reviewsDbClient) {
+  const getAppDb = async (): Promise<LibsqlClient> => {
+    if (!appDbClient) {
       const tursoUrl = getEnvSecret('TURSO_DATABASE_URL');
       const tursoToken = getEnvSecret('TURSO_AUTH_TOKEN');
       if (isValidLibsqlUrl(tursoUrl)) {
-        reviewsDbClient = createClient({
+        appDbClient = createClient({
           url: tursoUrl,
           ...(tursoToken ? { authToken: tursoToken } : {}),
         });
+        appDbBackend = tursoUrl.startsWith('file:') ? 'local_libsql' : 'turso';
       } else {
         if (tursoUrl) {
-          console.warn('TURSO_DATABASE_URL does not use a valid libsql/https URL scheme; using local libSQL reviews store.');
+          console.warn('TURSO_DATABASE_URL does not use a valid libsql/https URL scheme; using local libSQL store.');
         }
         ensureDataDir();
-        reviewsDbClient = createClient({
+        appDbClient = createClient({
           url: `file:${path.join(DATA_DIR, 'reviews.db')}`,
         });
+        appDbBackend = 'local_libsql';
       }
     }
 
-    if (!reviewsSchemaReady) {
-      reviewsSchemaReady = (async () => {
-        await reviewsDbClient!.execute(`
+    if (!appSchemaReady) {
+      appSchemaReady = (async () => {
+        const db = appDbClient!;
+        await db.execute(`
           CREATE TABLE IF NOT EXISTS reviews (
             id TEXT PRIMARY KEY,
-            author_name TEXT NOT NULL,
+            user_uid TEXT NOT NULL DEFAULT '',
+            user_name TEXT NOT NULL DEFAULT '',
+            user_email TEXT NOT NULL DEFAULT '',
+            author_name TEXT NOT NULL DEFAULT '',
             rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
-            category TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'Overall Experience',
             comment TEXT NOT NULL,
+            hidden INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT ''
+          )
+        `);
+
+        // Safely add columns if an older reviews schema already exists in Turso
+        const tableInfo = await db.execute(`PRAGMA table_info(reviews)`);
+        const existingCols = new Set(
+          tableInfo.rows.map((row) => String((row as Record<string, unknown>).name || ''))
+        );
+        const migrations: Array<[string, string]> = [
+          ['user_uid', `ALTER TABLE reviews ADD COLUMN user_uid TEXT NOT NULL DEFAULT ''`],
+          ['user_name', `ALTER TABLE reviews ADD COLUMN user_name TEXT NOT NULL DEFAULT ''`],
+          ['user_email', `ALTER TABLE reviews ADD COLUMN user_email TEXT NOT NULL DEFAULT ''`],
+          ['author_name', `ALTER TABLE reviews ADD COLUMN author_name TEXT NOT NULL DEFAULT ''`],
+          ['category', `ALTER TABLE reviews ADD COLUMN category TEXT NOT NULL DEFAULT 'Overall Experience'`],
+          ['hidden', `ALTER TABLE reviews ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`],
+          ['updated_at', `ALTER TABLE reviews ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`],
+        ];
+        for (const [col, ddl] of migrations) {
+          if (!existingCols.has(col)) {
+            await db.execute(ddl);
+          }
+        }
+
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC)`
+        );
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_reviews_user_uid ON reviews(user_uid)`
+        );
+
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS user_scans (
+            id TEXT PRIMARY KEY,
+            user_uid TEXT NOT NULL,
+            user_name TEXT NOT NULL DEFAULT '',
+            user_email TEXT NOT NULL DEFAULT '',
+            scan_type TEXT NOT NULL,
+            query_summary TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            risk_score INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
           )
         `);
-        await reviewsDbClient!.execute(
-          `CREATE INDEX IF NOT EXISTS idx_reviews_created_at ON reviews(created_at DESC)`
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_user_scans_uid_date ON user_scans(user_uid, created_at DESC)`
+        );
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_user_scans_created_at ON user_scans(created_at DESC)`
         );
       })().catch((err) => {
-        reviewsSchemaReady = null;
-        reviewsDbClient = null;
+        appSchemaReady = null;
+        appDbClient = null;
         throw err;
       });
     }
 
-    await reviewsSchemaReady;
-    return reviewsDbClient;
+    await appSchemaReady;
+    return appDbClient;
   };
 
-  const fetchReviewSummary = async (db: LibsqlClient): Promise<ReviewSummary> => {
+  const mapReviewRow = (rawRow: Record<string, unknown>): UserReview => {
+    const cat = isValidReviewCategory(rawRow.category) ? rawRow.category : 'Overall Experience';
+    const ratingNum = Number(rawRow.rating);
+    const displayName = String(rawRow.author_name || rawRow.user_name || 'Verified User').trim() || 'Verified User';
+    return {
+      id: String(rawRow.id ?? ''),
+      userUid: String(rawRow.user_uid ?? ''),
+      userName: String(rawRow.user_name || displayName),
+      authorName: displayName,
+      rating: Number.isInteger(ratingNum) ? Math.max(1, Math.min(5, ratingNum)) : 5,
+      category: cat,
+      comment: String(rawRow.comment ?? ''),
+      hidden: Number(rawRow.hidden ?? 0) === 1,
+      createdAt: String(rawRow.created_at ?? new Date().toISOString()),
+      updatedAt: rawRow.updated_at ? String(rawRow.updated_at) : undefined,
+    };
+  };
+
+  const fetchReviewSummary = async (
+    db: LibsqlClient,
+    page = 1,
+    pageSize = REVIEWS_PAGE_SIZE
+  ): Promise<ReviewSummary> => {
     const agg = await db.execute(
-      `SELECT COUNT(*) AS total_count, COALESCE(AVG(rating), 0) AS avg_rating FROM reviews`
+      `SELECT COUNT(*) AS total_count, COALESCE(AVG(rating), 0) AS avg_rating FROM reviews WHERE COALESCE(hidden, 0) = 0`
     );
     const row = agg.rows[0] as Record<string, unknown> | undefined;
     const totalCount = Number(row?.total_count ?? 0);
     const avgRaw = Number(row?.avg_rating ?? 0);
+    const totalPages = Math.max(1, Math.ceil((Number.isFinite(totalCount) ? totalCount : 0) / pageSize));
     return {
       totalCount: Number.isFinite(totalCount) ? totalCount : 0,
       averageRating:
         Number.isFinite(avgRaw) && totalCount > 0 ? Math.round(avgRaw * 10) / 10 : 0,
+      page: Math.max(1, Math.min(totalPages, page)),
+      pageSize,
+      totalPages,
     };
   };
 
-  // Eagerly initialize reviews table at server startup when reachable
-  getReviewsDb().catch((err) => {
-    console.warn('Reviews DB initialization deferred until first request:', err instanceof Error ? err.name : 'unavailable');
+  const getTursoStorageStats = async (db: LibsqlClient): Promise<TursoStorageStats> => {
+    const [scansAgg, reviewsAgg, olderAgg] = await Promise.all([
+      db.execute(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(id) + LENGTH(user_uid) + LENGTH(user_name) + LENGTH(user_email) + LENGTH(scan_type) + LENGTH(query_summary) + LENGTH(verdict) + LENGTH(created_at) + 24), 0) AS bytes_est FROM user_scans`
+      ),
+      db.execute(
+        `SELECT COUNT(*) AS total_cnt, COALESCE(SUM(CASE WHEN COALESCE(hidden, 0) = 0 THEN 1 ELSE 0 END), 0) AS vis_cnt, COALESCE(SUM(CASE WHEN COALESCE(hidden, 0) = 1 THEN 1 ELSE 0 END), 0) AS hid_cnt, COALESCE(SUM(LENGTH(id) + LENGTH(user_uid) + LENGTH(user_name) + LENGTH(user_email) + LENGTH(author_name) + LENGTH(category) + LENGTH(comment) + LENGTH(created_at) + 32), 0) AS bytes_est FROM reviews`
+      ),
+      db.execute({
+        sql: `SELECT COUNT(*) AS old_cnt FROM user_scans WHERE created_at < ?`,
+        args: [new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()],
+      }),
+    ]);
+
+    const sRow = scansAgg.rows[0] as Record<string, unknown> | undefined;
+    const rRow = reviewsAgg.rows[0] as Record<string, unknown> | undefined;
+    const oRow = olderAgg.rows[0] as Record<string, unknown> | undefined;
+    const estimatedScansBytes = Number(sRow?.bytes_est ?? 0);
+    const estimatedReviewsBytes = Number(rRow?.bytes_est ?? 0);
+
+    return {
+      scansCount: Number(sRow?.cnt ?? 0),
+      reviewsCount: Number(rRow?.total_cnt ?? 0),
+      visibleReviewsCount: Number(rRow?.vis_cnt ?? 0),
+      hiddenReviewsCount: Number(rRow?.hid_cnt ?? 0),
+      olderThan30DaysScansCount: Number(oRow?.old_cnt ?? 0),
+      estimatedScansBytes,
+      estimatedReviewsBytes,
+      estimatedTotalBytes: estimatedScansBytes + estimatedReviewsBytes,
+      freeTierQuotaBytes: 9 * 1024 * 1024 * 1024, // 9 GB Turso Starter allowance reference
+      storageBackend: appDbBackend,
+    };
+  };
+
+  // Eagerly initialize tables at server startup when reachable
+  getAppDb().catch((err) => {
+    console.warn('Database initialization deferred until first request:', err instanceof Error ? err.message : 'unavailable');
   });
 
   app.use('/api', generalApiLimiter);
@@ -1261,36 +1513,60 @@ async function startServer() {
     res.json({ ok: true, service: 'veridex-shield', timestamp: new Date().toISOString() });
   });
 
-  app.get('/api/reviews', async (_req, res) => {
+  app.get('/api/reviews', async (req, res) => {
     try {
-      const db = await getReviewsDb();
-      const [listRes, summary] = await Promise.all([
-        db.execute({
-          sql: `SELECT id, author_name, rating, category, comment, created_at
-                FROM reviews
-                ORDER BY created_at DESC
-                LIMIT ?`,
-          args: [50],
-        }),
-        fetchReviewSummary(db),
-      ]);
+      const db = await getAppDb();
+      const rawPage = Number(req.query.page || 1);
+      const rawLimit = Number(req.query.limit || REVIEWS_PAGE_SIZE);
+      const pageSize = Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(REVIEWS_PAGE_SIZE, Math.floor(rawLimit)))
+        : REVIEWS_PAGE_SIZE;
+      const requestedPage = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
 
-      const reviews: UserReview[] = listRes.rows.map((rawRow) => {
-        const r = rawRow as Record<string, unknown>;
-        const cat = isValidReviewCategory(r.category) ? r.category : 'Overall Experience';
-        const ratingNum = Number(r.rating);
-        return {
-          id: String(r.id ?? ''),
-          authorName: String(r.author_name ?? 'Anonymous'),
-          rating: Number.isInteger(ratingNum) ? Math.max(1, Math.min(5, ratingNum)) : 5,
-          category: cat,
-          comment: String(r.comment ?? ''),
-          createdAt: String(r.created_at ?? new Date().toISOString()),
-        };
+      const summary = await fetchReviewSummary(db, requestedPage, pageSize);
+      const offset = (summary.page - 1) * pageSize;
+
+      const listRes = await db.execute({
+        sql: `SELECT id, user_uid, user_name, author_name, rating, category, comment, hidden, created_at, updated_at
+              FROM reviews
+              WHERE COALESCE(hidden, 0) = 0
+              ORDER BY COALESCE(NULLIF(updated_at, ''), created_at) DESC
+              LIMIT ? OFFSET ?`,
+        args: [pageSize, offset],
       });
 
-      res.json({ reviews, summary });
-    } catch {
+      const reviews: UserReview[] = listRes.rows.map((rawRow) =>
+        mapReviewRow(rawRow as Record<string, unknown>)
+      );
+
+      // Identify caller's own review (signed-in Firebase UID or visitor cookie)
+      let myReview: UserReview | null = null;
+      const bearer = extractBearerToken(req);
+      let callerUid: string | null = null;
+      if (bearer) {
+        const verified = await verifyFirebaseIdToken(bearer);
+        if (verified) callerUid = verified.uid;
+      }
+      if (!callerUid) {
+        const cookies = parseCookies(req.headers.cookie);
+        if (cookies.veridex_visitor && /^visitor_[a-f0-9]{16,32}$/.test(cookies.veridex_visitor)) {
+          callerUid = cookies.veridex_visitor;
+        }
+      }
+      if (callerUid) {
+        const myRes = await db.execute({
+          sql: `SELECT id, user_uid, user_name, author_name, rating, category, comment, hidden, created_at, updated_at
+                FROM reviews WHERE user_uid = ? LIMIT 1`,
+          args: [callerUid],
+        });
+        if (myRes.rows[0]) {
+          myReview = mapReviewRow(myRes.rows[0] as Record<string, unknown>);
+        }
+      }
+
+      res.json({ reviews, summary, myReview });
+    } catch (err) {
+      console.error('GET /api/reviews error:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to load community reviews right now.' });
     }
   });
@@ -1303,32 +1579,108 @@ async function startServer() {
     }
 
     try {
-      const db = await getReviewsDb();
+      const bearer = extractBearerToken(req);
+      let userUid = '';
+      let userName = validated.data.authorName;
+      let userEmail = '';
+
+      if (bearer) {
+        const verified = await verifyFirebaseIdToken(bearer);
+        if (!verified) {
+          res.status(401).json({ error: 'Session expired. Refreshing sign-in before submitting...' });
+          return;
+        }
+        userUid = verified.uid;
+        userName = verified.name || validated.data.authorName;
+        userEmail = verified.email || '';
+      } else {
+        const cookies = parseCookies(req.headers.cookie);
+        const existingVisitor =
+          cookies.veridex_visitor && /^visitor_[a-f0-9]{16,32}$/.test(cookies.veridex_visitor)
+            ? cookies.veridex_visitor
+            : null;
+        if (existingVisitor) {
+          userUid = existingVisitor;
+        } else {
+          userUid = `visitor_${crypto.randomBytes(8).toString('hex')}`;
+          const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+          res.setHeader(
+            'Set-Cookie',
+            `veridex_visitor=${userUid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps ? '; Secure' : ''}`
+          );
+        }
+      }
+
+      const db = await getAppDb();
+      const nowIso = new Date().toISOString();
+
+      const existing = await db.execute({
+        sql: `SELECT id, created_at FROM reviews WHERE user_uid = ? LIMIT 1`,
+        args: [userUid],
+      });
+
+      let reviewId: string;
+      let createdAt = nowIso;
+      let updated = false;
+
+      if (existing.rows[0]) {
+        const row = existing.rows[0] as Record<string, unknown>;
+        reviewId = String(row.id);
+        createdAt = String(row.created_at || nowIso);
+        updated = true;
+
+        await db.execute({
+          sql: `UPDATE reviews
+                SET user_name = ?, user_email = ?, author_name = ?, rating = ?, category = ?, comment = ?, hidden = 0, updated_at = ?
+                WHERE id = ?`,
+          args: [
+            userName,
+            userEmail,
+            validated.data.authorName,
+            validated.data.rating,
+            validated.data.category,
+            validated.data.comment,
+            nowIso,
+            reviewId,
+          ],
+        });
+      } else {
+        reviewId = `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        await db.execute({
+          sql: `INSERT INTO reviews (id, user_uid, user_name, user_email, author_name, rating, category, comment, hidden, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          args: [
+            reviewId,
+            userUid,
+            userName,
+            userEmail,
+            validated.data.authorName,
+            validated.data.rating,
+            validated.data.category,
+            validated.data.comment,
+            createdAt,
+            nowIso,
+          ],
+        });
+      }
+
       const review: UserReview = {
-        id: `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+        id: reviewId,
+        userUid,
+        userName,
         authorName: validated.data.authorName,
         rating: validated.data.rating,
         category: validated.data.category,
         comment: validated.data.comment,
-        createdAt: new Date().toISOString(),
+        hidden: false,
+        createdAt,
+        updatedAt: nowIso,
       };
 
-      await db.execute({
-        sql: `INSERT INTO reviews (id, author_name, rating, category, comment, created_at)
-              VALUES (?, ?, ?, ?, ?, ?)`,
-        args: [
-          review.id,
-          review.authorName,
-          review.rating,
-          review.category,
-          review.comment,
-          review.createdAt,
-        ],
-      });
-
-      const summary = await fetchReviewSummary(db);
-      res.status(201).json({ review, summary });
-    } catch {
+      const summary = await fetchReviewSummary(db, 1, REVIEWS_PAGE_SIZE);
+      res.status(updated ? 200 : 201).json({ review, summary, updated });
+    } catch (err) {
+      console.error('POST /api/reviews error:', err instanceof Error ? err.message : err);
       res.status(500).json({ error: 'Unable to save your review right now. Please try again.' });
     }
   });
@@ -1403,7 +1755,7 @@ async function startServer() {
     res.json({ items: store.radar.filter((r) => r.verified) });
   });
 
-  app.post('/api/analyze', aiApiLimiter, async (req, res) => {
+  app.post(['/api/analyze', '/api/scan'], aiApiLimiter, async (req, res) => {
     const {
       content,
       channel,
@@ -1415,6 +1767,7 @@ async function startServer() {
       fileName,
       fileSha256,
       uiLanguage,
+      language,
     } = req.body as {
       content?: unknown;
       channel?: unknown;
@@ -1426,6 +1779,7 @@ async function startServer() {
       fileName?: unknown;
       fileSha256?: unknown;
       uiLanguage?: unknown;
+      language?: unknown;
     };
 
     const rawMediaB64 = typeof mediaBase64 === 'string' ? mediaBase64 : typeof imageBase64 === 'string' ? imageBase64 : undefined;
@@ -1437,7 +1791,8 @@ async function startServer() {
       typeof fileSha256 === 'string' && /^[a-f0-9]{64}$/i.test(fileSha256.trim())
         ? fileSha256.trim().toLowerCase()
         : undefined;
-    const cleanUiLang = typeof uiLanguage === 'string' ? uiLanguage.slice(0, 8) : 'en';
+    const requestedLang = typeof language === 'string' ? language : typeof uiLanguage === 'string' ? uiLanguage : 'en';
+    const cleanUiLang = requestedLang.slice(0, 8);
 
     if (rawMediaB64 && rawMediaB64.length > 14_000_000) {
       res.status(413).json({ error: 'Attached media exceeds maximum allowed size.' });
@@ -1614,6 +1969,7 @@ Instructions:
     const body = req.body as {
       message?: unknown;
       uiLanguage?: unknown;
+      language?: unknown;
       activeTab?: unknown;
       history?: unknown;
       latestScan?: unknown;
@@ -1626,9 +1982,10 @@ Instructions:
 
     const cleanMessage = body.message.trim().slice(0, 1500);
     const validLangs: SupportedLanguage[] = ['en', 'kn', 'hi', 'ta', 'te', 'mr', 'bn'];
+    const rawChatLang = body.language ?? body.uiLanguage;
     const uiLanguage: SupportedLanguage =
-      typeof body.uiLanguage === 'string' && validLangs.includes(body.uiLanguage as SupportedLanguage)
-        ? (body.uiLanguage as SupportedLanguage)
+      typeof rawChatLang === 'string' && validLangs.includes(rawChatLang as SupportedLanguage)
+        ? (rawChatLang as SupportedLanguage)
         : 'en';
 
     const activeTab = typeof body.activeTab === 'string' ? body.activeTab.slice(0, 40) : 'analyzer';
@@ -1805,17 +2162,21 @@ RESPONSE STYLE:
   });
 
   app.get('/api/admin/status', (req, res) => {
-    const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+    const token = extractBearerToken(req);
     const verified = token ? verifyAdminToken(token) : null;
+    const envOverrideActive = Boolean(getEnvSecret('ADMIN_USER_ID') && getEnvSecret('ADMIN_PASSCODE'));
+    const claimed = readClaimedAdmin();
     res.json({
+      configured: envOverrideActive || Boolean(claimed),
+      needsBootstrap: !envOverrideActive && !claimed,
+      envOverrideActive,
       authenticated: Boolean(verified),
       adminUserId: verified?.sub || null,
     });
   });
 
   app.post('/api/admin/bootstrap', authApiLimiter, (req, res) => {
-    const envConfigured = Boolean(process.env.ADMIN_USER_ID && process.env.ADMIN_PASSCODE);
+    const envConfigured = Boolean(getEnvSecret('ADMIN_USER_ID') && getEnvSecret('ADMIN_PASSCODE'));
     if (envConfigured) {
       res.status(409).json({ error: 'Admin credentials are already configured via environment secrets.' });
       return;
@@ -1855,7 +2216,7 @@ RESPONSE STYLE:
       typeof userId !== 'string' ||
       typeof password !== 'string' ||
       !userId.trim() ||
-      !password ||
+      !password.trim() ||
       userId.length > 128 ||
       password.length > 128
     ) {
@@ -1863,15 +2224,19 @@ RESPONSE STYLE:
       return;
     }
 
-    const envUser = process.env.ADMIN_USER_ID;
-    const envPass = process.env.ADMIN_PASSCODE;
+    const envUser = getEnvSecret('ADMIN_USER_ID');
+    const envPass = getEnvSecret('ADMIN_PASSCODE');
     if (envUser && envPass) {
+      const candidateUserBuf = Buffer.from(userId.trim(), 'utf8');
+      const envUserBuf = Buffer.from(envUser, 'utf8');
+      const candidatePassBuf = Buffer.from(password.trim(), 'utf8');
+      const envPassBuf = Buffer.from(envPass, 'utf8');
       const userOk =
-        userId.trim().length === envUser.length &&
-        crypto.timingSafeEqual(Buffer.from(userId.trim()), Buffer.from(envUser));
+        candidateUserBuf.length === envUserBuf.length &&
+        crypto.timingSafeEqual(candidateUserBuf, envUserBuf);
       const passOk =
-        password.length === envPass.length &&
-        crypto.timingSafeEqual(Buffer.from(password), Buffer.from(envPass));
+        candidatePassBuf.length === envPassBuf.length &&
+        crypto.timingSafeEqual(candidatePassBuf, envPassBuf);
       if (!userOk || !passOk) {
         res.status(401).json({ error: 'Invalid admin credentials.' });
         return;
@@ -2042,6 +2407,326 @@ RESPONSE STYLE:
     store.radar = store.radar.filter((r) => r.id !== idParam);
     writeAdminStore(store);
     res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // Signed-In User Private Scan History & Account Deletion (Turso user_scans)
+  // =========================================================================
+  app.get('/api/user-scans', async (req, res) => {
+    const token = extractBearerToken(req);
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Valid Google sign-in token required.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      const result = await db.execute({
+        sql: `SELECT id, user_uid, user_name, user_email, scan_type, query_summary, verdict, risk_score, created_at
+              FROM user_scans
+              WHERE user_uid = ?
+              ORDER BY created_at DESC
+              LIMIT 100`,
+        args: [verified.uid],
+      });
+      const scans: UserScanSummaryRow[] = result.rows.map((raw) => {
+        const r = raw as Record<string, unknown>;
+        return {
+          id: String(r.id ?? ''),
+          userUid: String(r.user_uid ?? ''),
+          userName: String(r.user_name ?? ''),
+          userEmail: String(r.user_email ?? ''),
+          scanType: String(r.scan_type ?? 'Auto'),
+          querySummary: String(r.query_summary ?? ''),
+          verdict: String(r.verdict ?? 'Suspicious'),
+          riskScore: Number(r.risk_score ?? 0),
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      });
+      res.json({ scans });
+    } catch {
+      res.status(500).json({ error: 'Unable to load personal scan summaries right now.' });
+    }
+  });
+
+  app.post('/api/user-scans', async (req, res) => {
+    const token = extractBearerToken(req);
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Valid Google sign-in token required.' });
+      return;
+    }
+    const body = req.body as {
+      id?: unknown;
+      scanType?: unknown;
+      querySummary?: unknown;
+      verdict?: unknown;
+      riskScore?: unknown;
+      createdAt?: unknown;
+    };
+    const validVerdicts = new Set(['Safe', 'Suspicious', 'Potentially Fraudulent']);
+    const scanId =
+      typeof body.id === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(body.id)
+        ? body.id
+        : `scan_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const scanType = typeof body.scanType === 'string' ? body.scanType.slice(0, 40) : 'Auto';
+    const querySummary = summarizeQueryText(
+      typeof body.querySummary === 'string' ? body.querySummary : '',
+      MAX_QUERY_SUMMARY_LENGTH
+    );
+    const verdict =
+      typeof body.verdict === 'string' && validVerdicts.has(body.verdict)
+        ? body.verdict
+        : 'Suspicious';
+    const riskScore =
+      typeof body.riskScore === 'number' && Number.isFinite(body.riskScore)
+        ? Math.max(0, Math.min(100, Math.round(body.riskScore)))
+        : 0;
+    const createdAt =
+      typeof body.createdAt === 'string' && body.createdAt.length <= 64
+        ? body.createdAt
+        : new Date().toISOString();
+
+    try {
+      const db = await getAppDb();
+      await db.execute({
+        sql: `INSERT OR REPLACE INTO user_scans (id, user_uid, user_name, user_email, scan_type, query_summary, verdict, risk_score, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          scanId,
+          verified.uid,
+          verified.name || verified.email || 'Signed-In User',
+          verified.email,
+          scanType,
+          querySummary,
+          verdict,
+          riskScore,
+          createdAt,
+        ],
+      });
+      res.status(201).json({
+        scan: {
+          id: scanId,
+          userUid: verified.uid,
+          userName: verified.name || verified.email || 'Signed-In User',
+          userEmail: verified.email,
+          scanType,
+          querySummary,
+          verdict,
+          riskScore,
+          createdAt,
+        } satisfies UserScanSummaryRow,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to save scan summary.' });
+    }
+  });
+
+  app.delete('/api/user-scans/:id', async (req, res) => {
+    const token = extractBearerToken(req);
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Valid Google sign-in token required.' });
+      return;
+    }
+    const idParam = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(idParam)) {
+      res.status(400).json({ error: 'Invalid scan identifier.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      await db.execute({
+        sql: `DELETE FROM user_scans WHERE id = ? AND user_uid = ?`,
+        args: [idParam, verified.uid],
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete scan summary.' });
+    }
+  });
+
+  app.delete('/api/user/account', async (req, res) => {
+    const token = extractBearerToken(req);
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Valid Google sign-in token required.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      await db.execute({ sql: `DELETE FROM user_scans WHERE user_uid = ?`, args: [verified.uid] });
+      await db.execute({ sql: `DELETE FROM reviews WHERE user_uid = ?`, args: [verified.uid] });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to remove account data from database.' });
+    }
+  });
+
+  // =========================================================================
+  // Admin Portal Full Control: User Scans, Reviews Moderation & Storage
+  // =========================================================================
+  app.get('/api/admin/user-scans', requireAdminAuth, async (_req, res) => {
+    try {
+      const db = await getAppDb();
+      const result = await db.execute(
+        `SELECT id, user_uid, user_name, user_email, scan_type, query_summary, verdict, risk_score, created_at
+         FROM user_scans
+         ORDER BY created_at DESC
+         LIMIT 500`
+      );
+      const rows: UserScanSummaryRow[] = result.rows.map((raw) => {
+        const r = raw as Record<string, unknown>;
+        return {
+          id: String(r.id ?? ''),
+          userUid: String(r.user_uid ?? ''),
+          userName: String(r.user_name ?? ''),
+          userEmail: String(r.user_email ?? ''),
+          scanType: String(r.scan_type ?? 'Auto'),
+          querySummary: String(r.query_summary ?? ''),
+          verdict: String(r.verdict ?? 'Suspicious'),
+          riskScore: Number(r.risk_score ?? 0),
+          createdAt: String(r.created_at ?? ''),
+        };
+      });
+      res.json({
+        users: groupUserScansByUser(rows),
+        totalScans: rows.length,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load admin user scan logs.' });
+    }
+  });
+
+  app.delete('/api/admin/user-scans/:id', requireAdminAuth, async (req, res) => {
+    const idParam = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(idParam)) {
+      res.status(400).json({ error: 'Invalid scan identifier.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      await db.execute({ sql: `DELETE FROM user_scans WHERE id = ?`, args: [idParam] });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete user scan log.' });
+    }
+  });
+
+  app.delete('/api/admin/users/:uid', requireAdminAuth, async (req, res) => {
+    const uidParam = String(req.params.uid || '');
+    if (!uidParam || uidParam.length > 128) {
+      res.status(400).json({ error: 'Invalid user identifier.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      await db.execute({ sql: `DELETE FROM user_scans WHERE user_uid = ?`, args: [uidParam] });
+      await db.execute({ sql: `DELETE FROM reviews WHERE user_uid = ?`, args: [uidParam] });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete user data.' });
+    }
+  });
+
+  app.get('/api/admin/reviews', requireAdminAuth, async (_req, res) => {
+    try {
+      const db = await getAppDb();
+      const listRes = await db.execute(
+        `SELECT id, user_uid, user_name, user_email, author_name, rating, category, comment, hidden, created_at, updated_at
+         FROM reviews
+         ORDER BY COALESCE(NULLIF(updated_at, ''), created_at) DESC
+         LIMIT 200`
+      );
+      const reviews: AdminUserReview[] = listRes.rows.map((raw) => {
+        const r = raw as Record<string, unknown>;
+        return {
+          ...mapReviewRow(r),
+          userEmail: r.user_email ? String(r.user_email) : null,
+        };
+      });
+      res.json({ reviews });
+    } catch {
+      res.status(500).json({ error: 'Unable to load reviews for moderation.' });
+    }
+  });
+
+  app.patch('/api/admin/reviews/:id', requireAdminAuth, async (req, res) => {
+    const idParam = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(idParam)) {
+      res.status(400).json({ error: 'Invalid review identifier.' });
+      return;
+    }
+    const { hidden } = req.body as { hidden?: unknown };
+    if (typeof hidden !== 'boolean') {
+      res.status(400).json({ error: 'Boolean "hidden" field is required.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      await db.execute({
+        sql: `UPDATE reviews SET hidden = ? WHERE id = ?`,
+        args: [hidden ? 1 : 0, idParam],
+      });
+      res.json({ ok: true, hidden });
+    } catch {
+      res.status(500).json({ error: 'Unable to update review visibility.' });
+    }
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdminAuth, async (req, res) => {
+    const idParam = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(idParam)) {
+      res.status(400).json({ error: 'Invalid review identifier.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      await db.execute({ sql: `DELETE FROM reviews WHERE id = ?`, args: [idParam] });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete review.' });
+    }
+  });
+
+  app.get('/api/admin/storage', requireAdminAuth, async (_req, res) => {
+    try {
+      const db = await getAppDb();
+      const stats = await getTursoStorageStats(db);
+      res.json(stats);
+    } catch {
+      res.status(500).json({ error: 'Unable to compute database storage usage.' });
+    }
+  });
+
+  app.post('/api/admin/storage/cleanup', requireAdminAuth, async (req, res) => {
+    const { action } = req.body as { action?: unknown };
+    if (
+      action !== 'clear_older_30_days' &&
+      action !== 'purge_all_scans' &&
+      action !== 'reset_reviews'
+    ) {
+      res.status(400).json({ error: 'Invalid cleanup action.' });
+      return;
+    }
+    try {
+      const db = await getAppDb();
+      if (action === 'clear_older_30_days') {
+        const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+        await db.execute({
+          sql: `DELETE FROM user_scans WHERE created_at < ?`,
+          args: [cutoff],
+        });
+      } else if (action === 'purge_all_scans') {
+        await db.execute(`DELETE FROM user_scans`);
+      } else if (action === 'reset_reviews') {
+        await db.execute(`DELETE FROM reviews`);
+      }
+      const stats = await getTursoStorageStats(db);
+      res.json({ ok: true, stats });
+    } catch {
+      res.status(500).json({ error: 'Cleanup operation failed.' });
+    }
   });
 
   app.get('/api/android-source', (_req, res) => {

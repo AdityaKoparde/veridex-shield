@@ -5,6 +5,7 @@ import {
   PANIC_MODE_SCRIPTS,
   type SupportedLanguage,
 } from '../data/veridexData';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface PanicModeModalProps {
   open: boolean;
@@ -19,6 +20,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
   language,
   onChangeLanguage,
 }) => {
+  const { t } = useLanguage();
   const [speaking, setSpeaking] = useState(false);
 
   useEffect(() => {
@@ -61,7 +63,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#FF2E63]">
               <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Emergency Help · Act Within the First Hour</span>
+              <span>{t('panic.badge')}</span>
             </div>
             <h2 id="panic-mode-heading" className="text-lg sm:text-2xl font-bold text-white">
               {script.headline}
@@ -79,7 +81,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#060B19]/75 p-3">
           <label className="flex items-center gap-2 text-xs font-medium text-slate-300">
-            <span>Language:</span>
+            <span>{t('panic.languageLabel')}</span>
             <select
               value={language}
               onChange={(e) => {
@@ -107,7 +109,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
             ) : (
               <Volume2 className="w-4 h-4" aria-hidden="true" />
             )}
-            {speaking ? 'Stop Calm Voice' : 'Read Steps Calmly'}
+            {speaking ? t('panic.stopVoice') : t('panic.readCalmly')}
           </button>
         </div>
 
@@ -135,7 +137,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#FF2E63] px-4 py-3 text-sm font-bold text-white hover:bg-[#e11d52]"
           >
             <PhoneCall className="w-4 h-4" aria-hidden="true" />
-            Call 1930 Cyber Helpline
+            {t('panic.call1930')}
           </a>
           <a
             href="https://cybercrime.gov.in/"
@@ -143,7 +145,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
             rel="noopener noreferrer"
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-bold text-white hover:border-[#00F0FF]/50 hover:text-[#00F0FF]"
           >
-            <span>Open cybercrime.gov.in</span>
+            <span>{t('panic.openPortal')}</span>
             <ExternalLink className="w-4 h-4" aria-hidden="true" />
           </a>
           <a
@@ -152,7 +154,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
             rel="noopener noreferrer"
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-4 py-2.5 text-xs font-medium text-slate-200 hover:border-[#00F0FF]/40"
           >
-            <span>Report Caller on Chakshu</span>
+            <span>{t('panic.reportChakshu')}</span>
             <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
           </a>
           <a
@@ -160,7 +162,7 @@ export const PanicModeModal: React.FC<PanicModeModalProps> = ({
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.03] px-4 py-2.5 text-xs font-medium text-slate-200 hover:border-[#00F0FF]/40"
           >
             <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Tele-MANAS Support (14416)</span>
+            <span>{t('panic.teleManas')}</span>
           </a>
         </div>
       </div>
