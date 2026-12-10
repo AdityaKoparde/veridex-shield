@@ -65,6 +65,13 @@ export interface GroupedUserScans {
   scans: UserScanSummaryRow[];
 }
 
+export interface TrafficStats {
+  totalScans: number;
+  threatsBlocked: number;
+  cacheHits: number;
+  updatedAt: string;
+}
+
 export interface TursoStorageStats {
   scansCount: number;
   reviewsCount: number;
@@ -76,6 +83,7 @@ export interface TursoStorageStats {
   estimatedTotalBytes: number;
   freeTierQuotaBytes: number;
   storageBackend: 'turso' | 'local_libsql';
+  trafficStats?: TrafficStats;
 }
 
 function stripControlChars(value: string, keepNewlines: boolean): string {

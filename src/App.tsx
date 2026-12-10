@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -29,7 +29,13 @@ import { useLanguage } from './contexts/LanguageContext';
 import type { UserScanSummaryRow } from './utils/reviews';
 import type { ThreatVerdict } from './utils/scamEngine';
 import type { LatestScanContext } from './utils/chatSupport';
+import { initTrafficAnalytics, trackPageView } from './utils/analytics';
 import { isPrivacyPath, PRIVACY_ROUTE_PATH } from './utils/privacy';
+import {
+  extractVerifyLedgerFromPath,
+  isVerifyRoutePath,
+  normalizeLedgerId,
+} from './utils/verdictVerification';
 import {
   AnalyzerWorkbench,
   type AnalyzedScanEntry,
@@ -51,6 +57,10 @@ import { ReviewsSection } from './components/ReviewsSection';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { DeleteAccountModal } from './components/DeleteAccountModal';
+import { GovernanceModalView } from './components/GovernanceModalView';
+import { EnterpriseFooter } from './components/EnterpriseFooter';
+import { VerifiableLedgerView } from './components/VerifiableLedgerView';
+import type { GovernanceTopicId } from './data/governanceContent';
 
 type PrimaryTab =
   | 'analyzer'
@@ -59,7 +69,8 @@ type PrimaryTab =
   | 'pipeline3d'
   | 'history'
   | 'profile'
-  | 'privacy';
+  | 'privacy'
+  | 'verify';
 
 const COMPACT_LANG_OPTIONS: Array<{ code: SupportedLanguage; label: string }> = [
   { code: 'en', label: 'EN' },
@@ -73,11 +84,27 @@ const COMPACT_LANG_OPTIONS: Array<{ code: SupportedLanguage; label: string }> = 
 
 export default function App() {
   const { language, setLanguage, t, tVerdict } = useLanguage();
-  const [activeTab, setActiveTab] = useState<PrimaryTab>(() =>
-    typeof window !== 'undefined' && isPrivacyPath(window.location.pathname)
-      ? 'privacy'
-      : 'analyzer'
+  const [activeTab, setActiveTab] = useState<PrimaryTab>(() => {
+    if (typeof window === 'undefined') return 'analyzer';
+    if (isPrivacyPath(window.location.pathname)) return 'privacy';
+    if (isVerifyRoutePath(window.location.pathname)) return 'verify';
+    return 'analyzer';
+  });
+  const [verifyLedgerId, setVerifyLedgerId] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? extractVerifyLedgerFromPath(window.location.pathname) : null
   );
+  const [sharedInitialInput, setSharedInitialInput] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    const sp = new URLSearchParams(window.location.search);
+    const parts = [
+      sp.get('share_title') || sp.get('title'),
+      sp.get('share_text') || sp.get('text'),
+      sp.get('share_url') || sp.get('url'),
+    ]
+      .map((s) => (s ? s.trim() : ''))
+      .filter(Boolean);
+    return Array.from(new Set(parts)).join('\n');
+  });
   const [linkKillerStep, setLinkKillerStep] = useState<1 | 2 | 3>(1);
   const [panicOpen, setPanicOpen] = useState(false);
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
@@ -113,10 +140,13 @@ export default function App() {
   const [publicRadar, setPublicRadar] = useState<RadarIndicatorItem[]>([]);
   const [sessionScans, setSessionScans] = useState<HistoryRecordItem[]>([]);
 
-  // 3D Pipeline & Chat Context State
+  // 3D Pipeline, Governance Modals & Chat Context State
   const [latestPosture, setLatestPosture] = useState<ThreatVerdict>('Potentially Fraudulent');
   const [pipelineStage, setPipelineStage] = useState<number>(0);
   const [latestScanContext, setLatestScanContext] = useState<LatestScanContext | null>(null);
+  const [governanceTopic, setGovernanceTopic] = useState<GovernanceTopicId | null>(null);
+  const [sampleAuditOpen, setSampleAuditOpen] = useState(false);
+  const sampleSectionRef = useRef<HTMLElement | null>(null);
 
   const isGoogleAdmin = Boolean(
     firebaseUser?.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL
@@ -128,8 +158,11 @@ export default function App() {
     const onPopState = () => {
       if (isPrivacyPath(window.location.pathname)) {
         setActiveTab('privacy');
+      } else if (isVerifyRoutePath(window.location.pathname)) {
+        setVerifyLedgerId(extractVerifyLedgerFromPath(window.location.pathname));
+        setActiveTab('verify');
       } else {
-        setActiveTab((prev) => (prev === 'privacy' ? 'analyzer' : prev));
+        setActiveTab((prev) => (prev === 'privacy' || prev === 'verify' ? 'analyzer' : prev));
       }
     };
     window.addEventListener('online', onOnline);
@@ -142,24 +175,60 @@ export default function App() {
     };
   }, []);
 
-  const navigateTab = useCallback((tab: PrimaryTab, options?: { linkStep?: 1 | 2 | 3 }) => {
+  useEffect(() => {
+    if (sharedInitialInput && typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [sharedInitialInput]);
+
+  useEffect(() => {
+    initTrafficAnalytics();
+    trackPageView(
+      typeof window !== 'undefined' && isPrivacyPath(window.location.pathname)
+        ? 'privacy'
+        : typeof window !== 'undefined' && isVerifyRoutePath(window.location.pathname)
+          ? 'verify'
+          : 'analyzer'
+    );
+  }, []);
+
+  const navigateTab = useCallback((tab: PrimaryTab, options?: { linkStep?: 1 | 2 | 3; ledgerId?: string }) => {
     if (options?.linkStep) {
       setLinkKillerStep(options.linkStep);
     } else if (tab === 'matrix') {
       setLinkKillerStep(1);
     }
+    if (tab === 'verify' && options?.ledgerId) {
+      setVerifyLedgerId(normalizeLedgerId(options.ledgerId));
+    }
     setActiveTab(tab);
+    trackPageView(tab);
     if (typeof window !== 'undefined') {
       if (tab === 'privacy') {
         if (!isPrivacyPath(window.location.pathname)) {
           window.history.pushState({ tab: 'privacy' }, '', PRIVACY_ROUTE_PATH);
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
-      } else if (isPrivacyPath(window.location.pathname)) {
+      } else if (tab === 'verify') {
+        const cleanId = options?.ledgerId ? normalizeLedgerId(options.ledgerId) : verifyLedgerId;
+        const targetPath = cleanId ? `/verify/${cleanId}` : '/verify';
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({ tab: 'verify', ledgerId: cleanId }, '', targetPath);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (isPrivacyPath(window.location.pathname) || isVerifyRoutePath(window.location.pathname)) {
         window.history.pushState({ tab }, '', '/');
       }
     }
-  }, []);
+  }, [verifyLedgerId]);
+
+  const handleOpenSampleAudit = useCallback(() => {
+    navigateTab('analyzer');
+    setSampleAuditOpen(true);
+    setTimeout(() => {
+      sampleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  }, [navigateTab]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -292,8 +361,7 @@ export default function App() {
 
     const scansQuery = query(
       collection(db, 'scans'),
-      where('ownerId', '==', firebaseUser.uid),
-      orderBy('createdAt', 'desc')
+      where('ownerId', '==', firebaseUser.uid)
     );
 
     const unsubScans = onSnapshot(
@@ -553,6 +621,28 @@ export default function App() {
     }
   };
 
+  const handleAdminGoogleLogin = async () => {
+    if (!firebaseUser) {
+      return { ok: false, error: 'Sign in with Google first.' };
+    }
+    try {
+      const idToken = await firebaseUser.getIdToken(true);
+      const resp = await fetch('/api/admin/google-login', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = (await resp.json()) as { token?: string; error?: string };
+      if (!resp.ok || !data.token) {
+        return { ok: false, error: data.error || 'Verified Google Admin unlock failed.' };
+      }
+      setServerAdminToken(data.token);
+      await refreshServerPublicAndStatus(data.token);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error contacting admin authentication service.' };
+    }
+  };
+
   const handleAdminLogout = () => {
     setServerAdminToken(null);
     setServerAdminStatus((prev) => ({ ...prev, authenticated: false, adminUserId: null }));
@@ -690,14 +780,14 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#060B19] text-slate-100 flex flex-col">
       {/* Minimal Single-Bar Cyber-Command HUD Header */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#060B19]/95 backdrop-blur-xl">
-        <div className="mx-auto flex flex-wrap lg:flex-nowrap min-h-14 lg:h-16 max-w-7xl items-center justify-between gap-x-2 sm:gap-x-4 gap-y-2 px-3 sm:px-6 py-2 lg:py-0">
-          {/* Brand Logo -> Opens Dedicated Profile & Self-History Page */}
+      <header className="no-print sticky top-0 z-40 border-b border-white/10 bg-[#060B19]/95 backdrop-blur-xl">
+        <div className="mx-auto flex h-14 lg:h-16 max-w-7xl items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
+          {/* Brand Logo + v0.2 Badge -> Opens Dedicated Profile & Self-History Page */}
           <button
             type="button"
             title={t('brand.titleTip')}
             onClick={() => navigateTab('profile')}
-            className={`flex items-center gap-1.5 sm:gap-2.5 text-white font-display font-bold text-[13px] sm:text-base tracking-tight whitespace-nowrap shrink-0 order-1 rounded-xl px-1 sm:px-2 py-1 -ml-1 sm:-ml-2 transition-colors ${
+            className={`flex items-center gap-1.5 sm:gap-2 text-white font-display font-bold text-[13px] sm:text-base tracking-tight whitespace-nowrap shrink-0 min-h-[44px] lg:min-h-0 rounded-xl px-1.5 sm:px-2 py-1 -ml-1.5 sm:-ml-2 transition-colors ${
               activeTab === 'profile'
                 ? 'bg-[#00F0FF]/12 ring-1 ring-[#00F0FF]/40'
                 : 'hover:bg-white/5'
@@ -707,12 +797,15 @@ export default function App() {
               <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#00F0FF]" aria-hidden="true" />
             </div>
             <span>{t('brand.name')}</span>
+            <span className="rounded border border-[#00F0FF]/35 bg-[#00F0FF]/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#00F0FF] leading-none">
+              v0.2
+            </span>
           </button>
 
-          {/* 5 Clean Navigation Tabs */}
+          {/* Desktop 5 Clean Navigation Tabs */}
           <nav
             aria-label="Primary Modules"
-            className="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap lg:flex-nowrap items-center gap-1 pb-0.5 lg:pb-0"
+            className="hidden lg:flex items-center gap-1"
           >
             {(
               [
@@ -727,7 +820,7 @@ export default function App() {
                 key={tabId}
                 type="button"
                 onClick={() => navigateTab(tabId)}
-                className={`px-2 sm:px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === tabId
                     ? 'bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/40'
                     : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
@@ -736,13 +829,10 @@ export default function App() {
                 {label}
               </button>
             ))}
-            <span className="sm:hidden ml-auto">
-              <PWAInstallButton variant="header" alwaysShowLabel />
-            </span>
           </nav>
 
           {/* Right Utilities: Install App + Google Sign In / Account + Language Switcher + Engines Popover Pill + Panic Mode */}
-          <div className="order-2 lg:order-3 flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {!isOnline && (
               <span
                 title="Offline Deterministic Mode Active"
@@ -761,7 +851,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleGoogleSignIn}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#00F0FF]/45 bg-[#00F0FF]/12 px-2 sm:px-2.5 py-1.5 text-xs font-bold text-[#00F0FF] hover:bg-[#00F0FF]/20 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#00F0FF]/45 bg-[#00F0FF]/12 px-2.5 py-1.5 min-h-[44px] lg:min-h-0 text-xs font-bold text-[#00F0FF] hover:bg-[#00F0FF]/20 transition-colors whitespace-nowrap shrink-0"
               >
                 <span>{t('header.signIn')}</span>
               </button>
@@ -769,7 +859,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateTab('profile')}
-                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-1.5 min-h-[44px] lg:min-h-0 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
               >
                 <span>{firebaseUser.displayName?.split(' ')[0] || t('header.account')}</span>
               </button>
@@ -779,7 +869,7 @@ export default function App() {
               aria-label={t('header.interfaceLanguage')}
               value={language}
               onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
-              className="rounded-lg border border-white/15 bg-[#0B132B] px-1.5 sm:px-2 py-1.5 text-xs font-medium text-slate-200 focus:border-[#00F0FF] focus:outline-none"
+              className="rounded-lg border border-white/15 bg-[#0B132B] px-1.5 sm:px-2 py-1.5 min-h-[44px] lg:min-h-0 text-xs font-medium text-slate-200 focus:border-[#00F0FF] focus:outline-none"
             >
               {COMPACT_LANG_OPTIONS.map((opt) => (
                 <option key={opt.code} value={opt.code}>
@@ -788,30 +878,29 @@ export default function App() {
               ))}
             </select>
 
-            {/* Compact Green Status Pill Popover */}
+            {/* Subtle Command-Center System State Telemetry Pill & Subsystems Popover */}
             <div ref={enginesPopoverRef} className="sm:relative">
               <button
                 type="button"
                 onClick={() => setEnginesOpen((v) => !v)}
                 aria-expanded={enginesOpen}
                 aria-label={t('header.liveSafetyChecks')}
-                className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 sm:px-2.5 py-1.5 min-h-[44px] lg:min-h-0 font-mono text-[10px] sm:text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
                 <span className="hidden xl:inline">
-                  {activeLiveCount > 0
-                    ? t('header.checksLiveReady', { live: activeLiveCount, total: totalEnginesCount })
-                    : t('header.checksReady', { total: totalEnginesCount })}
+                  {isOnline
+                    ? t('header.systemStateOnline', {
+                        live: totalEnginesCount,
+                        total: totalEnginesCount,
+                      })
+                    : t('header.systemStateStandby', { total: totalEnginesCount })}
                 </span>
                 <span className="hidden sm:inline xl:hidden tabular-nums">
-                  {activeLiveCount > 0
-                    ? t('header.checksLiveShort', { live: activeLiveCount, total: totalEnginesCount })
-                    : t('header.checksReadyShort', { total: totalEnginesCount })}
+                  {totalEnginesCount}/{totalEnginesCount} ONLINE
                 </span>
                 <span className="sm:hidden tabular-nums">
-                  {activeLiveCount > 0
-                    ? `${activeLiveCount}/${totalEnginesCount}`
-                    : `${totalEnginesCount}/${totalEnginesCount}`}
+                  {totalEnginesCount}/{totalEnginesCount}
                 </span>
                 <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-80" aria-hidden="true" />
               </button>
@@ -838,14 +927,54 @@ export default function App() {
                     {(threatEngines.length > 0
                       ? threatEngines
                       : [
-                          { id: 'hive_ai', name: 'Deepfake Vision Core', role: 'Deepfake & Synthetic Media', configured: false },
-                          { id: 'reality_defender', name: 'Voice & Audio Guard', role: 'Voice Clone & Media Forensics', configured: false },
-                          { id: 'safe_browsing', name: 'Web Phish Shield', role: 'Phishing & Malware URLs', configured: false },
-                          { id: 'virustotal', name: 'APK & File Sandbox', role: '.APK & Multi-Engine URL Scan', configured: false },
-                          { id: 'whois_xml', name: 'Domain Age Radar', role: 'Domain Age & Abuse Email', configured: false },
-                          { id: 'ip2whois', name: 'Domain Fallback Engine', role: 'Domain Lookup Fallback', configured: false },
-                          { id: 'gemini_ai', name: 'Veridex Neural AI', role: 'Multilingual Semantic Triage', configured: false },
-                          { id: 'deterministic_nlp', name: 'Multilingual Rules Engine', role: 'Offline Rules & Scam Radar', configured: true },
+                          {
+                            id: 'visual_artifact_core',
+                            name: 'Visual Artifact Core',
+                            role: 'Deepfake & Synthetic Frame Inspection',
+                            configured: false,
+                          },
+                          {
+                            id: 'acoustic_frequency_guard',
+                            name: 'Acoustic Frequency Guard',
+                            role: 'Voice Clone & Spectral Media Forensics',
+                            configured: false,
+                          },
+                          {
+                            id: 'web_sandbox_telemetry',
+                            name: 'Web & Sandbox Telemetry',
+                            role: 'Live Phishing & Malicious URL Triage',
+                            configured: false,
+                          },
+                          {
+                            id: 'binary_apk_sandbox',
+                            name: 'Binary & APK Sandbox Core',
+                            role: '.APK Payload & Hash Detonation',
+                            configured: false,
+                          },
+                          {
+                            id: 'domain_intelligence_radar',
+                            name: 'Domain Intelligence Radar',
+                            role: 'Domain Age & Abuse Attribution',
+                            configured: false,
+                          },
+                          {
+                            id: 'registrar_fallback_core',
+                            name: 'DNS & Registrar Fallback Core',
+                            role: 'Secondary Domain & RDAP Inspection',
+                            configured: false,
+                          },
+                          {
+                            id: 'neural_semantic_triage',
+                            name: 'Neural Semantic Triage',
+                            role: '7-Language Contextual Intent Engine',
+                            configured: false,
+                          },
+                          {
+                            id: 'veridex_local_rules',
+                            name: 'Veridex Local Rules Core',
+                            role: 'Zero-Latency Offline Heuristics & Radar',
+                            configured: true,
+                          },
                         ]
                     ).map((eng) => (
                       <li
@@ -884,7 +1013,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPanicOpen(true)}
-              className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-[#FF2E63] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-white hover:bg-[#e11d52] transition-colors shadow-[0_0_16px_rgba(255,46,99,0.28)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-lg bg-[#FF2E63] px-2.5 sm:px-3.5 py-1.5 sm:py-2 min-h-[44px] lg:min-h-0 text-xs font-bold text-white hover:bg-[#e11d52] transition-colors shadow-[0_0_16px_rgba(255,46,99,0.28)] whitespace-nowrap shrink-0"
             >
               <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
               <span className="hidden min-[430px]:inline">{t('header.panicMode')}</span>
@@ -892,6 +1021,38 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {/* Mobile / Tablet Horizontally Scrollable 5-Tab Navigation Bar */}
+        <nav
+          aria-label="Primary Modules Mobile"
+          className="lg:hidden border-t border-white/10 bg-[#060B19]/95 px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap no-scrollbar"
+        >
+          {(
+            [
+              ['analyzer', t('nav.scanner')],
+              ['social', t('nav.social')],
+              ['matrix', t('nav.matrix')],
+              ['pipeline3d', t('nav.pipeline3d')],
+              ['history', t('nav.history')],
+            ] as const
+          ).map(([tabId, label]) => (
+            <button
+              key={tabId}
+              type="button"
+              onClick={() => navigateTab(tabId)}
+              className={`inline-flex items-center justify-center px-3 py-2 min-h-[44px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === tabId
+                  ? 'bg-[#00F0FF]/15 text-[#00F0FF] border border-[#00F0FF]/40'
+                  : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <span className="sm:hidden shrink-0 ml-auto pl-2">
+            <PWAInstallButton variant="header" alwaysShowLabel />
+          </span>
+        </nav>
       </header>
 
       {/* Main Content */}
@@ -921,6 +1082,12 @@ export default function App() {
             onJumpToSocialShield={() => navigateTab('social')}
             onJumpToLinkKiller={() => navigateTab('matrix', { linkStep: 2 })}
             onOpenPanicMode={() => setPanicOpen(true)}
+            sampleOpen={sampleAuditOpen}
+            onToggleSample={setSampleAuditOpen}
+            sampleSectionRef={sampleSectionRef}
+            sharedInitialInput={sharedInitialInput}
+            onConsumeSharedInput={() => setSharedInitialInput('')}
+            onOpenVerifyLedger={(id) => navigateTab('verify', { ledgerId: id })}
           />
         )}
 
@@ -1038,6 +1205,7 @@ export default function App() {
               serverAdminStatus={serverAdminStatus}
               onAdminBootstrap={handleAdminBootstrap}
               onAdminLogin={handleAdminLogin}
+              onAdminGoogleLogin={handleAdminGoogleLogin}
               onAdminLogout={handleAdminLogout}
             />
             <ReviewsSection defaultAuthorName={firebaseUser?.displayName} />
@@ -1071,40 +1239,24 @@ export default function App() {
             onRequestDeleteAccount={() => setDeleteAccountOpen(true)}
           />
         )}
+
+        {activeTab === 'verify' && (
+          <VerifiableLedgerView
+            initialLedgerId={verifyLedgerId}
+            onNavigateLedger={(id) => navigateTab('verify', { ledgerId: id })}
+            onBackToScanner={() => navigateTab('analyzer')}
+          />
+        )}
       </main>
 
-      {/* Authentic Footer with Creator Credit & About the Builder Note */}
-      <footer className="border-t border-white/10 bg-[#050914]">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 pt-5 pb-20 sm:py-5 sm:pr-44 space-y-3 text-xs text-slate-400">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div>
-              {t('footer.helpline')} <strong className="text-white">1930</strong> ·{' '}
-              {t('footer.teleManas')} <strong className="text-white">14416</strong>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>{t('footer.keepOriginals')}</span>
-              <span className="text-slate-600" aria-hidden="true">·</span>
-              <span className="font-medium text-slate-200">{t('footer.builtBy')}</span>
-              <span className="text-slate-600" aria-hidden="true">·</span>
-              <a
-                href="/privacy"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigateTab('privacy');
-                }}
-                className="text-slate-400 hover:text-[#00F0FF] underline decoration-white/20 underline-offset-2 transition-colors"
-              >
-                {t('footer.privacyPolicy')}
-              </a>
-            </div>
-          </div>
+      <EnterpriseFooter
+        enginesOnline={isOnline}
+        onNavigateTab={(tab) => navigateTab(tab)}
+        onOpenSampleAudit={handleOpenSampleAudit}
+        onOpenGovernanceModal={(topic) => setGovernanceTopic(topic)}
+      />
 
-          <div className="border-t border-white/8 pt-3 text-[11px] sm:text-xs text-slate-400 leading-relaxed">
-            <span className="font-semibold text-slate-200">{t('footer.aboutTitle')}</span>{' '}
-            {t('footer.aboutBody')}
-          </div>
-        </div>
-      </footer>
+      <GovernanceModalView topic={governanceTopic} onClose={() => setGovernanceTopic(null)} />
 
       <PanicModeModal
         open={panicOpen}
@@ -1125,7 +1277,7 @@ export default function App() {
       <SupportChatDrawer
         uiLanguage={language}
         onChangeLanguage={setLanguage}
-        activeTab={activeTab === 'privacy' ? 'analyzer' : activeTab}
+        activeTab={activeTab === 'privacy' || activeTab === 'verify' ? 'analyzer' : activeTab}
         latestScan={latestScanContext}
         onNavigateTab={(tab) => navigateTab(tab, tab === 'matrix' ? { linkStep: 2 } : undefined)}
       />

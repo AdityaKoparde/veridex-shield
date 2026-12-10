@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-// Static & structural security rule verification matching security_spec.md Dirty Dozen invariants
-const rules = fs.readFileSync('DRAFT_firestore.rules', 'utf8');
+const rules = fs.readFileSync('firestore.rules', 'utf8');
 
 test('Firestore rules include global default-deny catch-all', () => {
   assert.match(rules, /match \/\{document=\*\*\} \{\s*allow read, write: if false;\s*\}/);
@@ -33,8 +32,15 @@ test('Firestore rules enforce query-side resource.data restrictions on list oper
 });
 
 test('Firestore rules allow verified account owners to delete their own profile and scans', () => {
-  const prodRules = fs.readFileSync('firestore.rules', 'utf8');
-  assert.match(prodRules, /allow delete: if isValidId\(userId\) && \(isOwner\(userId\) \|\| isAdmin\(\)\);/);
-  assert.match(prodRules, /allow delete: if isValidId\(scanId\) && \(isAdmin\(\) \|\| \(isVerified\(\) && existing\(\)\.ownerId == request\.auth\.uid\)\);/);
+  assert.match(rules, /allow delete: if isValidId\(userId\) && \(isOwner\(userId\) \|\| isAdmin\(\)\);/);
+  assert.match(rules, /allow delete: if isValidId\(scanId\) && \(isAdmin\(\) \|\| \(isVerified\(\) && existing\(\)\.ownerId == request\.auth\.uid\)\);/);
 });
+
+test('Firestore rules lock down verdict_cache against enumeration while allowing SHA-256 point lookups', () => {
+  assert.match(rules, /match \/verdict_cache\/\{sha256\}/);
+  assert.match(rules, /allow get: if isValidSha256\(sha256\);/);
+  assert.match(rules, /allow list: if false;/);
+  assert.match(rules, /isValidVerdictCache\(incoming\(\), sha256\)/);
+});
+
 

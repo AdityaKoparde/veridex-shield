@@ -100,6 +100,7 @@ interface HistoryEvaluationResearchViewProps {
     userId: string,
     password: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onAdminGoogleLogin?: () => Promise<{ ok: boolean; error?: string }>;
   onAdminLogout: () => void;
 }
 
@@ -130,6 +131,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
   serverAdminStatus,
   onAdminBootstrap,
   onAdminLogin,
+  onAdminGoogleLogin,
   onAdminLogout,
 }) => {
   const { t, tVerdict } = useLanguage();
@@ -265,7 +267,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-[#0B132B] p-1">
+        <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0B132B] p-1 w-full sm:w-auto overflow-x-auto whitespace-nowrap no-scrollbar">
           {(
             [
               ['history', t('hist.tabHistory')],
@@ -280,7 +282,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
               key={key}
               type="button"
               onClick={() => setSubTab(key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 min-h-[44px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 subTab === key
                   ? 'bg-[#00F0FF] text-[#060B19]'
                   : 'text-slate-300 hover:text-white'
@@ -399,9 +401,13 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                       <tr key={rec.id} className="align-top hover:bg-white/[0.02]">
                         <td className="px-3 py-3 max-w-md space-y-1">
                           <div className="text-slate-400 font-medium">
-                            {rec.channel} · {rec.devicePlatform === 'android' ? 'Android' : 'Web'} ·{' '}
-                            <span className="font-mono text-slate-500">{rec.sha256.slice(0, 12)}…</span>
+                            {rec.channel} · {rec.devicePlatform === 'android' ? 'Android' : 'Web'}
                           </div>
+                          {rec.sha256 && (
+                            <div className="font-mono text-[10px] text-slate-500 break-all">
+                              SHA-256: {rec.sha256}
+                            </div>
+                          )}
                           <p className="text-slate-100 line-clamp-2">{rec.inputPreview}</p>
                           {rec.adminNote && (
                             <div className="text-slate-400 italic">Note: {rec.adminNote}</div>
@@ -457,7 +463,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                                   setActionBusyId(null);
                                 }
                               }}
-                              className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300"
+                              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 min-h-[44px] sm:min-h-0 text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300"
                             >
                               {t('hist.correct')}
                             </button>
@@ -470,7 +476,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                                 );
                                 setOverrideNote(rec.adminNote || '');
                               }}
-                              className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-amber-400/50 hover:text-amber-300"
+                              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 min-h-[44px] sm:min-h-0 text-xs font-medium text-slate-200 hover:border-amber-400/50 hover:text-amber-300"
                             >
                               {t('hist.override')}
                             </button>
@@ -490,7 +496,7 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
                                     setActionBusyId(null);
                                   }
                                 }}
-                                className="rounded-lg border border-white/10 p-1 text-slate-400 hover:text-[#FF2E63] hover:border-[#FF2E63]/40"
+                                className="inline-flex items-center justify-center rounded-lg border border-white/10 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-1.5 text-slate-400 hover:text-[#FF2E63] hover:border-[#FF2E63]/40"
                               >
                                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
@@ -1074,6 +1080,9 @@ export const HistoryEvaluationResearchView: React.FC<HistoryEvaluationResearchVi
         <AdminPortalPanel
           serverAdminToken={serverAdminToken}
           serverAdminStatus={serverAdminStatus}
+          isGoogleAdmin={isGoogleAdmin}
+          googleEmail={googleEmail}
+          onAdminGoogleLogin={onAdminGoogleLogin}
           onAdminBootstrap={onAdminBootstrap}
           onAdminLogin={onAdminLogin}
           onAdminLogout={onAdminLogout}

@@ -374,7 +374,7 @@ export const SupportChatDrawer: React.FC<SupportChatDrawerProps> = ({
       >
         <MessageCircle className="w-4 h-4 text-[#00F0FF]" aria-hidden="true" />
         <span>{t('chat.launcher')}</span>
-        {latestScan && latestScan.riskScore >= 58 && (
+        {latestScan && latestScan.riskScore >= 75 && (
           <span className="w-2 h-2 rounded-full bg-[#FF2E63]" aria-hidden="true" />
         )}
       </button>

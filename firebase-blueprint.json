@@ -81,6 +81,30 @@
         "lastSyncAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "platform", "deviceName", "appVersion", "lastSyncAt"]
+    },
+    "VerdictCacheEntry": {
+      "title": "VerdictCacheEntry",
+      "description": "Non-PII canonical deterministic verdict cache keyed by SHA-256 content hash for instant identical answers across devices.",
+      "type": "object",
+      "properties": {
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "ledgerId": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "verdict": { "type": "string", "enum": ["Safe", "Suspicious", "Potentially Fraudulent"] },
+        "riskScore": { "type": "integer" },
+        "textScore": { "type": "integer" },
+        "urlScore": { "type": "integer" },
+        "behaviorScore": { "type": "integer" },
+        "scamCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "scamLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "channelDetected": { "type": "string", "enum": ["Auto", "SMS", "Email", "URL", "Payment Request", "Media / APK"] },
+        "reasons": { "type": "array" },
+        "aiSummary": { "type": "string", "maxLength": 800 },
+        "aiStatusNote": { "type": "string", "maxLength": 240 },
+        "language": { "type": "string", "enum": ["en", "kn", "hi", "ta", "te", "mr", "bn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sha256", "ledgerId", "verdict", "riskScore", "textScore", "urlScore", "behaviorScore", "scamCategory", "scamLabel", "channelDetected", "reasons", "language", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -103,6 +127,10 @@
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/SyncDevice" },
       "description": "Paired Web and Android devices for a user."
+    },
+    "/verdict_cache/{sha256}": {
+      "schema": { "$ref": "#/entities/VerdictCacheEntry" },
+      "description": "Non-PII canonical deterministic verdict cache indexed by 64-char SHA-256 hash."
     }
   }
 }

@@ -23,10 +23,24 @@ import {
   validateReviewPayload,
   type AdminUserReview,
   type ReviewSummary,
+  type TrafficStats,
   type TursoStorageStats,
   type UserReview,
   type UserScanSummaryRow,
 } from './src/utils/reviews';
+import {
+  analyzeThreatDeterministic,
+  extractUrlsFromText,
+  isAllowlistedHost,
+  parseDomainParts,
+  parseUrlIndicator,
+} from './src/utils/scamEngine';
+import {
+  buildCanonicalAttestationPayload,
+  isValidLedgerId,
+  normalizeLedgerId,
+  type SignedVerdictPayload,
+} from './src/utils/verdictVerification';
 import type { SupportedLanguage } from './src/data/veridexData';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -163,8 +177,100 @@ const PORT = 3000;
 const DATA_DIR = path.resolve(__dirname, '.veridex-data');
 const ADMIN_CRED_FILE = path.join(DATA_DIR, 'admin-cred.json');
 const ADMIN_STORE_FILE = path.join(DATA_DIR, 'admin-store.json');
+const ED25519_KEYPAIR_FILE = path.join(DATA_DIR, 'ed25519-keypair.json');
 
 const SESSION_SIGNING_KEY = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+interface VeridexSigningKeys {
+  privateKeyPem: string;
+  publicKeyPem: string;
+  privateKeyObj: crypto.KeyObject;
+  publicKeyObj: crypto.KeyObject;
+  keyFingerprint: string;
+}
+
+let cachedSigningKeys: VeridexSigningKeys | null = null;
+
+function computeKeyFingerprint(publicKeyPem: string): string {
+  return crypto.createHash('sha256').update(publicKeyPem.trim()).digest('hex').slice(0, 16);
+}
+
+function getVeridexSigningKeys(): VeridexSigningKeys {
+  if (cachedSigningKeys) return cachedSigningKeys;
+
+  const envPrivatePem = process.env.VERIDEX_SIGNING_PRIVATE_KEY?.trim();
+  if (envPrivatePem) {
+    try {
+      const normalizedPem = envPrivatePem.replace(/\\n/g, '\n');
+      const privateKeyObj = crypto.createPrivateKey(normalizedPem);
+      const publicKeyObj = crypto.createPublicKey(privateKeyObj);
+      const publicKeyPem = publicKeyObj.export({ type: 'spki', format: 'pem' }).toString();
+      cachedSigningKeys = {
+        privateKeyPem: normalizedPem,
+        publicKeyPem,
+        privateKeyObj,
+        publicKeyObj,
+        keyFingerprint: computeKeyFingerprint(publicKeyPem),
+      };
+      return cachedSigningKeys;
+    } catch (err) {
+      console.warn('Invalid VERIDEX_SIGNING_PRIVATE_KEY env; falling back to persisted local Ed25519 keypair:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  ensureDataDir();
+  if (fs.existsSync(ED25519_KEYPAIR_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(ED25519_KEYPAIR_FILE, 'utf8')) as {
+        privateKeyPem?: string;
+        publicKeyPem?: string;
+      };
+      if (parsed.privateKeyPem && parsed.publicKeyPem) {
+        const privateKeyObj = crypto.createPrivateKey(parsed.privateKeyPem);
+        const publicKeyObj = crypto.createPublicKey(parsed.publicKeyPem);
+        cachedSigningKeys = {
+          privateKeyPem: parsed.privateKeyPem,
+          publicKeyPem: parsed.publicKeyPem,
+          privateKeyObj,
+          publicKeyObj,
+          keyFingerprint: computeKeyFingerprint(parsed.publicKeyPem),
+        };
+        return cachedSigningKeys;
+      }
+    } catch {
+      // Regenerate below if corrupted
+    }
+  }
+
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  fs.writeFileSync(
+    ED25519_KEYPAIR_FILE,
+    JSON.stringify({ publicKeyPem: publicKey, privateKeyPem: privateKey }, null, 2),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+  const privateKeyObj = crypto.createPrivateKey(privateKey);
+  const publicKeyObj = crypto.createPublicKey(publicKey);
+  cachedSigningKeys = {
+    privateKeyPem: privateKey,
+    publicKeyPem: publicKey,
+    privateKeyObj,
+    publicKeyObj,
+    keyFingerprint: computeKeyFingerprint(publicKey),
+  };
+  return cachedSigningKeys;
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 interface AdminCredRecord {
   adminUserId: string;
@@ -282,7 +388,7 @@ function getDefaultStore(): AdminStoreData {
         channel: 'Media / APK',
         inputPreview: 'Install Airtel_Gift.apk and allow accessibility permission for instant loan.',
         verdict: 'Potentially Fraudulent',
-        riskScore: 66,
+        riskScore: 92,
         scamCategory: 'fake_loan_apk',
         sha256: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
         feedbackStatus: 'correct',
@@ -433,16 +539,19 @@ function sanitizePublicDomain(rawInput: string): string | null {
     const normalized = /^https?:\/\//i.test(rawInput) ? rawInput : `https://${rawInput}`;
     if (!isSafeExternalUrl(normalized)) return null;
     const host = new URL(normalized).hostname.toLowerCase().replace(/^www\./, '');
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) return null;
-    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return null;
-    return host;
+    const parts = parseDomainParts(host);
+    if (parts.isIpHost || !parts.registrableDomain) return null;
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(parts.registrableDomain)) return null;
+    return parts.registrableDomain;
   } catch {
     return null;
   }
 }
 
 function getEnvSecret(name: string): string | null {
-  const val = process.env[name]?.trim();
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
+  const val = raw.replace(/^(['"])(.*)\1$/, '$2').trim();
   if (!val || val.startsWith('MY_')) return null;
   return val;
 }
@@ -618,7 +727,7 @@ async function checkVirusTotal(
   }
 }
 
-async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
+interface WhoisCheckResult {
   checked: boolean;
   provider: 'Domain Age Radar' | 'Domain Fallback Engine' | 'ICANN RDAP' | 'Heuristic';
   domain: string | null;
@@ -628,7 +737,11 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
   registrarName: string | null;
   abuseEmail: string | null;
   status: string;
-}> {
+}
+
+const whoisMemoryCache = new Map<string, { result: WhoisCheckResult; expiresAt: number }>();
+
+async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<WhoisCheckResult> {
   const domain = sanitizePublicDomain(rawDomainOrUrl);
   if (!domain) {
     return {
@@ -643,6 +756,22 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
       status: 'No public domain in payload',
     };
   }
+
+  const cached = whoisMemoryCache.get(domain);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.result;
+  }
+
+  const cacheAndReturn = (res: WhoisCheckResult): WhoisCheckResult => {
+    if (whoisMemoryCache.size > 500) {
+      const oldest = whoisMemoryCache.keys().next().value;
+      if (oldest) whoisMemoryCache.delete(oldest);
+    }
+    if (res.checked) {
+      whoisMemoryCache.set(domain, { result: res, expiresAt: Date.now() + 15 * 60 * 1000 });
+    }
+    return res;
+  };
 
   const calcAgeDays = (dateStr?: string | null): number | null => {
     if (!dateStr) return null;
@@ -694,7 +823,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
         if (!json.ErrorMessage && rec && (created || registrarName || abuseEmail)) {
           const ageDays = calcAgeDays(created);
           const isFresh = ageDays !== null && ageDays < 30;
-          return {
+          return cacheAndReturn({
             checked: true,
             provider: 'Domain Age Radar',
             domain,
@@ -708,7 +837,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
               : ageDays !== null
                 ? `Domain age ${ageDays} days verified via Domain Age Radar`
                 : `Registrar verified via Domain Age Radar`,
-          };
+          });
         }
         providerNote = json.ErrorMessage?.msg
           ? `Domain Age Radar notice: ${String(json.ErrorMessage.msg).slice(0, 60)}`
@@ -747,7 +876,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
           const registrarName = json.registrar?.name || null;
           const abuseEmail =
             json.registrar?.email || json.registrant?.email || json.admin?.email || null;
-          return {
+          return cacheAndReturn({
             checked: true,
             provider: 'Domain Fallback Engine',
             domain,
@@ -759,7 +888,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
             status: isFresh
               ? `Fresh domain alert (${ageDays} days old via Domain Fallback Engine)`
               : `Domain age ${ageDays ?? 'unknown'} days verified via Domain Fallback Engine`,
-          };
+          });
         }
         providerNote = providerNote
           ? `${providerNote}; Domain Fallback Engine unavailable`
@@ -776,13 +905,19 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
     }
   }
 
-  // Standard public ICANN RDAP fallback when commercial WHOIS keys fail or are optional
-  try {
-    const rdapResp = await fetch(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {
-      headers: { Accept: 'application/rdap+json, application/json' },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (rdapResp.ok) {
+  // Standard public ICANN RDAP fallback (+ .in NIXI RDAP fallback) when commercial WHOIS keys fail or are optional
+  const rdapEndpoints = [`https://rdap.org/domain/${encodeURIComponent(domain)}`];
+  if (domain.endsWith('.in') || domain.endsWith('.sbi')) {
+    rdapEndpoints.push(`https://rdap.nixiregistry.in/rdap/domain/${encodeURIComponent(domain)}`);
+  }
+
+  for (const endpoint of rdapEndpoints) {
+    try {
+      const rdapResp = await fetch(endpoint, {
+        headers: { Accept: 'application/rdap+json, application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!rdapResp.ok) continue;
       const rdapJson = (await rdapResp.json()) as {
         events?: Array<{ eventAction?: string; eventDate?: string }>;
         entities?: Array<{
@@ -825,7 +960,7 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
       }
 
       if (created || registrarName || abuseEmail) {
-        return {
+        return cacheAndReturn({
           checked: true,
           provider: 'ICANN RDAP',
           domain,
@@ -839,11 +974,11 @@ async function checkWhoisWithFallback(rawDomainOrUrl: string): Promise<{
             : ageDays !== null
               ? `Domain age ${ageDays} days verified via ICANN RDAP fallback`
               : 'Registrar verified via ICANN RDAP fallback',
-        };
+        });
       }
+    } catch {
+      // Try next RDAP endpoint
     }
-  } catch {
-    // Fall through cleanly to Heuristic
   }
 
   return {
@@ -1117,6 +1252,33 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function normalizeTextForCache(text: string): string {
+  return (text || '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const MAX_CONCURRENT_UPSTREAM = 10;
+let activeUpstreamCalls = 0;
+const upstreamWaitQueue: Array<() => void> = [];
+
+async function withUpstreamConcurrencySlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeUpstreamCalls >= MAX_CONCURRENT_UPSTREAM) {
+    await new Promise<void>((resolve) => upstreamWaitQueue.push(resolve));
+  }
+  activeUpstreamCalls += 1;
+  try {
+    return await task();
+  } finally {
+    activeUpstreamCalls = Math.max(0, activeUpstreamCalls - 1);
+    const next = upstreamWaitQueue.shift();
+    if (next) next();
+  }
+}
+
 async function generateAnalyzeWithRetryAndFallback(
   ai: GoogleGenAI,
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>
@@ -1156,9 +1318,11 @@ async function generateAnalyzeWithRetryAndFallback(
           model,
           contents: { parts },
           config: {
+            temperature: 0,
+            seed: 42,
             thinkingConfig: { thinkingLevel },
             systemInstruction:
-              'You are Veridex Threat Intelligence Engine. Understand ANY world language or mixed transliterated script (English, Kannada/Kanglish, Hindi/Hinglish, Tamil/Tanglish, Telugu, Marathi, Bengali, Spanish, Arabic, etc.), extract exact verbatim risky substrings from the original text, never fabricate evidence, and return strict JSON.',
+              'You are Veridex Threat Intelligence Engine. Understand ANY world language or mixed transliterated script (English, Kannada/Kanglish, Hindi/Hinglish, Tamil/Tanglish, Telugu, Marathi, Bengali, Spanish, Arabic, etc.), extract exact verbatim risky substrings from the original text, never fabricate evidence, and return strict JSON. ZERO FALSE POSITIVES POLICY: NEVER flag official allowlisted domains (.gov.in, .nic.in, uidai.gov.in, cybercrime.gov.in, rbi.org.in, npci.org.in, sbi.co.in, onlinesbi.sbi, hdfcbank.com, icicibank.com, axisbank.com, kotak.com, bankofbaroda.in, canarabank.com, pnbindia.in, verdixshield.in) unless credential spoofing (@) or open-redirect phishing is present. NEVER flag a domain solely because it is <30 days old, and NEVER flag neutral or informational messages merely mentioning "OTP", "KYC", "UPI", or "Aadhaar" without coercive or credential/money-extraction intent.',
             responseMimeType: 'application/json',
             responseSchema: schema,
           },
@@ -1271,13 +1435,13 @@ async function startServer() {
       'Content-Security-Policy',
       [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://apis.google.com https://accounts.google.com https://www.gstatic.com",
+        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://cdn.jsdelivr.net",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
-        "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com",
-        "connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com https://fonts.googleapis.com https://fonts.gstatic.com",
-        "worker-src 'self' blob:",
-        "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+        "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net",
+        "connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com https://fonts.googleapis.com https://fonts.gstatic.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
+        "worker-src 'self' blob: https://cdn.jsdelivr.net",
+        "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google",
         "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
         "object-src 'none'",
         "base-uri 'self'",
@@ -1309,8 +1473,9 @@ async function startServer() {
     next();
   });
 
-  const generalApiLimiter = createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: 'api' });
-  const aiApiLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'ai' });
+  const generalApiLimiter = createRateLimiter({ windowMs: 60_000, max: 400, keyPrefix: 'api' });
+  const scanBurstLimiter = createRateLimiter({ windowMs: 60_000, max: 400, keyPrefix: 'scan' });
+  const aiApiLimiter = createRateLimiter({ windowMs: 60_000, max: 45, keyPrefix: 'ai' });
   const authApiLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: 'auth' });
   const reviewWriteLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: 'reviews_write' });
 
@@ -1416,6 +1581,59 @@ async function startServer() {
         await db.execute(
           `CREATE INDEX IF NOT EXISTS idx_user_scans_created_at ON user_scans(created_at DESC)`
         );
+
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS verdict_cache (
+            cache_key TEXT PRIMARY KEY,
+            sha256 TEXT NOT NULL,
+            lang TEXT NOT NULL DEFAULT 'en',
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `);
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_verdict_cache_sha ON verdict_cache(sha256)`
+        );
+
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS traffic_stats (
+            stat_key TEXT PRIMARY KEY,
+            total_scans INTEGER NOT NULL DEFAULT 0,
+            threats_blocked INTEGER NOT NULL DEFAULT 0,
+            cache_hits INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          )
+        `);
+
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS signed_verdicts (
+            ledger_id TEXT PRIMARY KEY,
+            sha256 TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            risk_score INTEGER NOT NULL DEFAULT 0,
+            scam_category TEXT NOT NULL,
+            scam_label TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            canonical_payload TEXT NOT NULL,
+            signature_b64u TEXT NOT NULL,
+            key_fingerprint TEXT NOT NULL,
+            public_key_pem TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          )
+        `);
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_signed_verdicts_sha ON signed_verdicts(sha256)`
+        );
+
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS scam_dna_stats (
+            scam_id TEXT PRIMARY KEY,
+            hit_count INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          )
+        `);
       })().catch((err) => {
         appSchemaReady = null;
         appDbClient = null;
@@ -1467,8 +1685,90 @@ async function startServer() {
     };
   };
 
+  const recordTrafficStat = async (opts: { isThreat: boolean; isCacheHit: boolean }): Promise<void> => {
+    try {
+      const db = await getAppDb();
+      const nowIso = new Date().toISOString();
+      await db.execute({
+        sql: `INSERT INTO traffic_stats (stat_key, total_scans, threats_blocked, cache_hits, updated_at)
+              VALUES ('global', 1, ?, ?, ?)
+              ON CONFLICT(stat_key) DO UPDATE SET
+                total_scans = traffic_stats.total_scans + 1,
+                threats_blocked = traffic_stats.threats_blocked + ?,
+                cache_hits = traffic_stats.cache_hits + ?,
+                updated_at = ?`,
+        args: [
+          opts.isThreat ? 1 : 0,
+          opts.isCacheHit ? 1 : 0,
+          nowIso,
+          opts.isThreat ? 1 : 0,
+          opts.isCacheHit ? 1 : 0,
+          nowIso,
+        ],
+      });
+    } catch {
+      // Non-blocking traffic counter increment
+    }
+  };
+
+  const recordScamDnaHit = async (scamId: string): Promise<number> => {
+    const cleanId = scamId.trim().slice(0, 64);
+    if (!cleanId) return 0;
+    try {
+      const db = await getAppDb();
+      const nowIso = new Date().toISOString();
+      await db.execute({
+        sql: `INSERT INTO scam_dna_stats (scam_id, hit_count, updated_at)
+              VALUES (?, 1, ?)
+              ON CONFLICT(scam_id) DO UPDATE SET
+                hit_count = scam_dna_stats.hit_count + 1,
+                updated_at = ?`,
+        args: [cleanId, nowIso, nowIso],
+      });
+      const res = await db.execute({
+        sql: `SELECT hit_count FROM scam_dna_stats WHERE scam_id = ? LIMIT 1`,
+        args: [cleanId],
+      });
+      return Number((res.rows[0] as Record<string, unknown> | undefined)?.hit_count ?? 1);
+    } catch {
+      return 0;
+    }
+  };
+
+  const getScamDnaHitCount = async (scamId: string): Promise<number> => {
+    const cleanId = scamId.trim().slice(0, 64);
+    if (!cleanId) return 0;
+    try {
+      const db = await getAppDb();
+      const res = await db.execute({
+        sql: `SELECT hit_count FROM scam_dna_stats WHERE scam_id = ? LIMIT 1`,
+        args: [cleanId],
+      });
+      return Number((res.rows[0] as Record<string, unknown> | undefined)?.hit_count ?? 0);
+    } catch {
+      return 0;
+    }
+  };
+
+  const getTrafficStats = async (db: LibsqlClient): Promise<TrafficStats> => {
+    try {
+      const res = await db.execute(
+        `SELECT total_scans, threats_blocked, cache_hits, updated_at FROM traffic_stats WHERE stat_key = 'global' LIMIT 1`
+      );
+      const row = res.rows[0] as Record<string, unknown> | undefined;
+      return {
+        totalScans: Number(row?.total_scans ?? 0),
+        threatsBlocked: Number(row?.threats_blocked ?? 0),
+        cacheHits: Number(row?.cache_hits ?? 0),
+        updatedAt: String(row?.updated_at ?? new Date().toISOString()),
+      };
+    } catch {
+      return { totalScans: 0, threatsBlocked: 0, cacheHits: 0, updatedAt: new Date().toISOString() };
+    }
+  };
+
   const getTursoStorageStats = async (db: LibsqlClient): Promise<TursoStorageStats> => {
-    const [scansAgg, reviewsAgg, olderAgg] = await Promise.all([
+    const [scansAgg, reviewsAgg, olderAgg, trafficStats] = await Promise.all([
       db.execute(
         `SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(id) + LENGTH(user_uid) + LENGTH(user_name) + LENGTH(user_email) + LENGTH(scan_type) + LENGTH(query_summary) + LENGTH(verdict) + LENGTH(created_at) + 24), 0) AS bytes_est FROM user_scans`
       ),
@@ -1479,6 +1779,7 @@ async function startServer() {
         sql: `SELECT COUNT(*) AS old_cnt FROM user_scans WHERE created_at < ?`,
         args: [new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()],
       }),
+      getTrafficStats(db),
     ]);
 
     const sRow = scansAgg.rows[0] as Record<string, unknown> | undefined;
@@ -1498,6 +1799,7 @@ async function startServer() {
       estimatedTotalBytes: estimatedScansBytes + estimatedReviewsBytes,
       freeTierQuotaBytes: 9 * 1024 * 1024 * 1024, // 9 GB Turso Starter allowance reference
       storageBackend: appDbBackend,
+      trafficStats,
     };
   };
 
@@ -1689,51 +1991,51 @@ async function startServer() {
     res.json({
       engines: [
         {
-          id: 'hive_ai',
-          name: 'Deepfake Vision Core',
-          role: 'Deepfake & Synthetic Media',
+          id: 'visual_artifact_core',
+          name: 'Visual Artifact Core',
+          role: 'Deepfake & Synthetic Frame Inspection',
           configured: Boolean(getEnvSecret('HIVE_API_KEY')),
         },
         {
-          id: 'reality_defender',
-          name: 'Voice & Audio Guard',
-          role: 'Voice Clone & Media Forensics',
+          id: 'acoustic_frequency_guard',
+          name: 'Acoustic Frequency Guard',
+          role: 'Voice Clone & Spectral Media Forensics',
           configured: Boolean(getEnvSecret('REALITY_DEFENDER_API_KEY')),
         },
         {
-          id: 'safe_browsing',
-          name: 'Web Phish Shield',
-          role: 'Phishing & Malware URLs',
+          id: 'web_sandbox_telemetry',
+          name: 'Web & Sandbox Telemetry',
+          role: 'Live Phishing & Malicious URL Triage',
           configured: Boolean(getEnvSecret('GOOGLE_SAFE_BROWSING_API_KEY')),
         },
         {
-          id: 'virustotal',
-          name: 'APK & File Sandbox',
-          role: '.APK & Multi-Engine URL Scan',
+          id: 'binary_apk_sandbox',
+          name: 'Binary & APK Sandbox Core',
+          role: '.APK Payload & Hash Detonation',
           configured: Boolean(getEnvSecret('VIRUSTOTAL_API_KEY')),
         },
         {
-          id: 'whois_xml',
-          name: 'Domain Age Radar',
-          role: 'Domain Age & Abuse Email',
+          id: 'domain_intelligence_radar',
+          name: 'Domain Intelligence Radar',
+          role: 'Domain Age & Abuse Attribution',
           configured: Boolean(getEnvSecret('WHOIS_API_KEY')),
         },
         {
-          id: 'ip2whois',
-          name: 'Domain Fallback Engine',
-          role: 'Domain Lookup Fallback',
+          id: 'registrar_fallback_core',
+          name: 'DNS & Registrar Fallback Core',
+          role: 'Secondary Domain & RDAP Inspection',
           configured: Boolean(getEnvSecret('IP2WHOIS_API_KEY')),
         },
         {
-          id: 'gemini_ai',
-          name: 'Veridex Neural AI',
-          role: 'Multilingual Semantic Triage',
+          id: 'neural_semantic_triage',
+          name: 'Neural Semantic Triage',
+          role: '7-Language Contextual Intent Engine',
           configured: Boolean(getEnvSecret('GEMINI_API_KEY')),
         },
         {
-          id: 'deterministic_nlp',
-          name: 'Multilingual Rules Engine',
-          role: 'Offline Rules & Scam Radar',
+          id: 'veridex_local_rules',
+          name: 'Veridex Local Rules Core',
+          role: 'Zero-Latency Offline Heuristics & Radar',
           configured: true,
         },
       ],
@@ -1742,12 +2044,34 @@ async function startServer() {
 
   app.post('/api/whois-lookup', aiApiLimiter, async (req, res) => {
     const { urlOrDomain } = req.body as { urlOrDomain?: unknown };
-    if (!urlOrDomain || typeof urlOrDomain !== 'string' || urlOrDomain.trim().length > 512) {
-      res.status(400).json({ error: 'Valid public URL or domain name (max 512 chars) is required.' });
+    if (!urlOrDomain || typeof urlOrDomain !== 'string' || !urlOrDomain.trim() || urlOrDomain.trim().length > 1024) {
+      res.status(400).json({ error: 'Valid public URL or domain name (max 1024 chars) is required.' });
       return;
     }
-    const result = await checkWhoisWithFallback(urlOrDomain.trim());
-    res.json(result);
+    const rawTarget = urlOrDomain.trim();
+    const normalizedUrl = /^https?:\/\//i.test(rawTarget) ? rawTarget : `https://${rawTarget}`;
+    const urlParsed = parseUrlIndicator(rawTarget);
+
+    const [whoisResult, safeBrowsing] = await Promise.all([
+      checkWhoisWithFallback(rawTarget),
+      checkGoogleSafeBrowsing([normalizedUrl]),
+    ]);
+
+    const liveEval = analyzeThreatDeterministic(normalizedUrl, 'URL', {
+      liveIntel: {
+        domainAgeDays: whoisResult.domainAgeDays,
+        safeBrowsingFlagged: safeBrowsing.flaggedUrls.length > 0,
+      },
+    });
+
+    res.json({
+      ...whoisResult,
+      safeBrowsing,
+      urlAnalysis: urlParsed.indicator,
+      deterministicScore: liveEval.breakdown.totalScore,
+      deterministicVerdict: liveEval.verdict,
+      deterministicReasons: liveEval.reasonsDetected,
+    });
   });
 
   app.get('/api/radar', (_req, res) => {
@@ -1755,7 +2079,219 @@ async function startServer() {
     res.json({ items: store.radar.filter((r) => r.verified) });
   });
 
-  app.post(['/api/analyze', '/api/scan'], aiApiLimiter, async (req, res) => {
+  const serverVerdictMemoryCache = new Map<string, { payload: Record<string, unknown>; expiresAt: number }>();
+  const inFlightScans = new Map<string, Promise<Record<string, unknown>>>();
+
+  app.post('/api/traffic/hit', scanBurstLimiter, (req, res) => {
+    const verdict = typeof req.body?.verdict === 'string' ? req.body.verdict : 'Safe';
+    const isThreat = verdict === 'Potentially Fraudulent' || verdict === 'Suspicious';
+    void recordTrafficStat({ isThreat, isCacheHit: true });
+    res.status(204).end();
+  });
+
+  app.get('/api/scam-dna', async (_req, res) => {
+    try {
+      const db = await getAppDb();
+      const rowsRes = await db.execute(`SELECT scam_id, hit_count FROM scam_dna_stats`);
+      const counts: Record<string, number> = {};
+      for (const row of rowsRes.rows) {
+        const r = row as Record<string, unknown>;
+        const sid = String(r.scam_id || '');
+        if (sid) counts[sid] = Number(r.hit_count || 0);
+      }
+      res.json({ counts });
+    } catch {
+      res.json({ counts: {} });
+    }
+  });
+
+  app.post('/api/verdicts/sign', async (req, res) => {
+    const body = req.body as Partial<SignedVerdictPayload>;
+    const rawLedgerId = typeof body.ledgerId === 'string' ? normalizeLedgerId(body.ledgerId) : '';
+    const sha256 = typeof body.sha256 === 'string' ? body.sha256.trim().toLowerCase() : '';
+    const verdict = body.verdict;
+    const validVerdicts = new Set(['Safe', 'Suspicious', 'Potentially Fraudulent']);
+
+    if (
+      !isValidLedgerId(rawLedgerId) ||
+      !/^[a-f0-9]{64}$/.test(sha256) ||
+      typeof verdict !== 'string' ||
+      !validVerdicts.has(verdict) ||
+      typeof body.scamCategory !== 'string' ||
+      !body.scamCategory.trim() ||
+      typeof body.issuedAtIso !== 'string' ||
+      !body.issuedAtIso.trim()
+    ) {
+      res.status(400).json({ error: 'Valid ledgerId, SHA-256 digest, verdict, scamCategory, and issuedAtIso are required.' });
+      return;
+    }
+
+    const payload: SignedVerdictPayload = {
+      ledgerId: rawLedgerId,
+      sha256,
+      verdict,
+      riskScore: typeof body.riskScore === 'number' ? Math.max(0, Math.min(100, Math.round(body.riskScore))) : 0,
+      scamCategory: body.scamCategory.trim().slice(0, 80),
+      scamLabel: typeof body.scamLabel === 'string' && body.scamLabel.trim() ? body.scamLabel.trim().slice(0, 140) : body.scamCategory.trim().slice(0, 80),
+      channel: typeof body.channel === 'string' && body.channel.trim() ? body.channel.trim().slice(0, 40) : 'Auto',
+      issuedAtIso: body.issuedAtIso.trim().slice(0, 64),
+    };
+
+    try {
+      const db = await getAppDb();
+      const existing = await db.execute({
+        sql: `SELECT ledger_id, sha256, verdict, risk_score, scam_category, scam_label, channel, issued_at, canonical_payload, signature_b64u, key_fingerprint, public_key_pem
+              FROM signed_verdicts WHERE ledger_id = ? LIMIT 1`,
+        args: [rawLedgerId],
+      });
+
+      if (existing.rows[0]) {
+        const row = existing.rows[0] as Record<string, unknown>;
+        if (String(row.sha256 || '') !== sha256 || String(row.verdict || '') !== verdict) {
+          res.status(409).json({ error: 'Ledger ID already issued for a different digest or verdict.' });
+          return;
+        }
+        res.json({
+          ok: true,
+          ledgerId: String(row.ledger_id),
+          sha256: String(row.sha256),
+          verdict: row.verdict,
+          riskScore: Number(row.risk_score || 0),
+          scamCategory: String(row.scam_category || ''),
+          scamLabel: String(row.scam_label || ''),
+          channel: String(row.channel || ''),
+          issuedAtIso: String(row.issued_at || ''),
+          canonicalPayload: String(row.canonical_payload || ''),
+          signatureB64u: String(row.signature_b64u || ''),
+          keyFingerprint: String(row.key_fingerprint || ''),
+          publicKeyPem: String(row.public_key_pem || ''),
+          verifyPath: `/verify/${String(row.ledger_id)}`,
+        });
+        return;
+      }
+
+      const keys = getVeridexSigningKeys();
+      const canonicalPayload = buildCanonicalAttestationPayload(payload);
+      const signatureB64u = crypto
+        .sign(null, Buffer.from(canonicalPayload, 'utf8'), keys.privateKeyObj)
+        .toString('base64url');
+      const nowIso = new Date().toISOString();
+
+      await db.execute({
+        sql: `INSERT INTO signed_verdicts (
+                ledger_id, sha256, verdict, risk_score, scam_category, scam_label, channel,
+                issued_at, canonical_payload, signature_b64u, key_fingerprint, public_key_pem, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          payload.ledgerId,
+          payload.sha256,
+          payload.verdict,
+          payload.riskScore,
+          payload.scamCategory,
+          payload.scamLabel,
+          payload.channel,
+          payload.issuedAtIso,
+          canonicalPayload,
+          signatureB64u,
+          keys.keyFingerprint,
+          keys.publicKeyPem,
+          nowIso,
+        ],
+      });
+
+      res.status(201).json({
+        ok: true,
+        ...payload,
+        canonicalPayload,
+        signatureB64u,
+        keyFingerprint: keys.keyFingerprint,
+        publicKeyPem: keys.publicKeyPem,
+        verifyPath: `/verify/${payload.ledgerId}`,
+      });
+    } catch (err) {
+      console.error('POST /api/verdicts/sign error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to cryptographically sign verdict right now.' });
+    }
+  });
+
+  app.get('/api/verify/:ledgerId', async (req, res) => {
+    const cleanId = normalizeLedgerId(String(req.params.ledgerId || ''));
+    if (!isValidLedgerId(cleanId)) {
+      res.status(400).json({
+        found: false,
+        cryptographicallyValid: false,
+        error: 'Invalid Case Ledger ID format (expected VRX-YYYY-XXXXXX).',
+      });
+      return;
+    }
+
+    try {
+      const db = await getAppDb();
+      const result = await db.execute({
+        sql: `SELECT ledger_id, sha256, verdict, risk_score, scam_category, scam_label, channel, issued_at, canonical_payload, signature_b64u, key_fingerprint, public_key_pem
+              FROM signed_verdicts WHERE ledger_id = ? LIMIT 1`,
+        args: [cleanId],
+      });
+      if (!result.rows[0]) {
+        res.status(404).json({
+          found: false,
+          cryptographicallyValid: false,
+          error: 'No signed Veridex forensic ledger found for this Case ID.',
+        });
+        return;
+      }
+
+      const row = result.rows[0] as Record<string, unknown>;
+      const canonicalPayload = String(row.canonical_payload || '');
+      const signatureB64u = String(row.signature_b64u || '');
+      const storedPem = String(row.public_key_pem || '');
+      const scamCategory = String(row.scam_category || '');
+
+      let cryptographicallyValid = false;
+      try {
+        const pubObj = crypto.createPublicKey(storedPem);
+        cryptographicallyValid = crypto.verify(
+          null,
+          Buffer.from(canonicalPayload, 'utf8'),
+          pubObj,
+          Buffer.from(signatureB64u, 'base64url')
+        );
+      } catch {
+        cryptographicallyValid = false;
+      }
+
+      const scamDnaCount = scamCategory ? await getScamDnaHitCount(scamCategory) : 0;
+
+      res.json({
+        found: true,
+        cryptographicallyValid,
+        record: {
+          ledgerId: String(row.ledger_id),
+          sha256: String(row.sha256),
+          verdict: row.verdict,
+          riskScore: Number(row.risk_score || 0),
+          scamCategory,
+          scamLabel: String(row.scam_label || ''),
+          channel: String(row.channel || 'Auto'),
+          issuedAtIso: String(row.issued_at || ''),
+          canonicalPayload,
+          signatureB64u,
+          keyFingerprint: String(row.key_fingerprint || ''),
+          publicKeyPem: storedPem,
+          scamDnaCount,
+        },
+      });
+    } catch (err) {
+      console.error('GET /api/verify error:', err instanceof Error ? err.message : err);
+      res.status(500).json({
+        found: false,
+        cryptographicallyValid: false,
+        error: 'Unable to verify cryptographic ledger right now.',
+      });
+    }
+  });
+
+  app.post(['/api/analyze', '/api/scan'], scanBurstLimiter, async (req, res) => {
     const {
       content,
       channel,
@@ -1766,6 +2302,7 @@ async function startServer() {
       mediaMimeType,
       fileName,
       fileSha256,
+      cacheSha256,
       uiLanguage,
       language,
     } = req.body as {
@@ -1778,6 +2315,7 @@ async function startServer() {
       mediaMimeType?: unknown;
       fileName?: unknown;
       fileSha256?: unknown;
+      cacheSha256?: unknown;
       uiLanguage?: unknown;
       language?: unknown;
     };
@@ -1799,18 +2337,22 @@ async function startServer() {
       return;
     }
 
-    if (!cleanContent.trim() && !rawMediaB64) {
+    if (!cleanContent.trim() && !rawMediaB64 && !cleanSha256) {
       res.status(400).json({ error: 'Content or media file is required for analysis.' });
       return;
     }
 
     const attachedMediaB64 = rawMediaB64;
     const attachedMediaMime = rawMediaMime;
-    const urlList = Array.isArray(urls)
-      ? urls
-          .filter((u): u is string => typeof u === 'string' && u.length <= 2048)
-          .slice(0, 10)
-      : [];
+    const extractedUrls = extractUrlsFromText(cleanContent);
+    const urlList = Array.from(
+      new Set([
+        ...(Array.isArray(urls)
+          ? urls.filter((u): u is string => typeof u === 'string' && u.length <= 2048)
+          : []),
+        ...extractedUrls,
+      ])
+    ).slice(0, 10);
     const textLower = cleanContent.toLowerCase();
     const store = readAdminStore();
     const scamRadarMatches = store.radar
@@ -1825,12 +2367,14 @@ async function startServer() {
     const scamRadarCacheHit = scamRadarMatches.length > 0 && !attachedMediaB64;
 
     if (scamRadarCacheHit) {
+      void recordTrafficStat({ isThreat: true, isCacheHit: true });
       res.json({
         scamRadarCacheHit: true,
+        cacheHit: true,
         scamRadarMatches,
         aiStatus: 'cache',
         modelUsed: null,
-        aiStatusNote: `Matched verified Scam Radar cache (${scamRadarMatches.join(', ')}); paid external API calls bypassed to save quota.`,
+        aiStatusNote: `Matched verified Scam Radar cache (${scamRadarMatches.join(', ')}); external API calls bypassed.`,
         safeBrowsing: {
           checked: false,
           flaggedUrls: [],
@@ -1863,52 +2407,150 @@ async function startServer() {
       return;
     }
 
-    const [safeBrowsing, virusTotal, whois, hiveAi, realityDefender] = await Promise.all([
-      checkGoogleSafeBrowsing(urlList),
-      checkVirusTotal(urlList, cleanSha256),
-      urlList[0] ? checkWhoisWithFallback(urlList[0]) : checkWhoisWithFallback(''),
-      checkHiveAi(attachedMediaB64, attachedMediaMime, cleanFileName),
-      checkRealityDefender(attachedMediaB64, attachedMediaMime, cleanFileName),
-    ]);
+    // Compute canonical cache key for cross-device parity + 100-phone concurrency
+    const canonicalBodyHash =
+      typeof cacheSha256 === 'string' && /^[a-f0-9]{64}$/i.test(cacheSha256.trim())
+        ? cacheSha256.trim().toLowerCase()
+        : crypto
+            .createHash('sha256')
+            .update(
+              JSON.stringify({
+                t: normalizeTextForCache(cleanContent),
+                s: cleanSha256 || (attachedMediaB64 ? crypto.createHash('sha256').update(attachedMediaB64).digest('hex') : ''),
+                u: urlList.map((u) => u.trim()),
+                c: cleanChannel,
+              })
+            )
+            .digest('hex');
+    const serverCacheKey = `${canonicalBodyHash}:${cleanUiLang}`;
 
-    const ai = getGeminiClient();
+    const fallbackDeterministic = analyzeThreatDeterministic(cleanContent, 'Auto');
 
-    if (!ai) {
-      res.json({
-        scamRadarCacheHit: false,
-        scamRadarMatches,
-        aiStatus: 'fallback',
-        modelUsed: null,
-        aiStatusNote: 'Threat Engines + Multilingual Deterministic Engine active.',
-        safeBrowsing,
-        virusTotal,
-        whois,
-        hiveAi,
-        realityDefender,
-        aiAssessment: null,
-      });
+    // 1. Check in-memory LRU cache
+    const memEntry = serverVerdictMemoryCache.get(serverCacheKey);
+    if (memEntry && memEntry.expiresAt > Date.now()) {
+      const memAi = memEntry.payload.aiAssessment as { verdict?: string; scamId?: string } | null;
+      const memScamId = memAi?.scamId || fallbackDeterministic.scamId;
+      const isThreat = memAi?.verdict === 'Potentially Fraudulent' || memAi?.verdict === 'Suspicious';
+      void recordTrafficStat({ isThreat, isCacheHit: true });
+      const count = await getScamDnaHitCount(memScamId);
+      res.json({ ...memEntry.payload, cacheHit: true, scamDna: { scamId: memScamId, count } });
       return;
     }
 
-    const targetUiLang = UI_LANGUAGE_NAMES[cleanUiLang] || 'English';
-
+    // 2. Check shared Turso verdict_cache
     try {
-      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-      if (
-        attachedMediaB64 &&
-        typeof attachedMediaB64 === 'string' &&
-        typeof attachedMediaMime === 'string' &&
-        /^(image\/(png|jpeg|webp)|audio\/(mpeg|mp3|wav|ogg|webm|mp4)|video\/(mp4|webm))$/i.test(attachedMediaMime)
-      ) {
-        parts.push({
-          inlineData: {
-            mimeType: attachedMediaMime,
-            data: attachedMediaB64.replace(/^data:[^;]+;base64,/, ''),
-          },
-        });
+      const db = await getAppDb();
+      const dbRes = await db.execute({
+        sql: `SELECT payload_json FROM verdict_cache WHERE cache_key = ? LIMIT 1`,
+        args: [serverCacheKey],
+      });
+      if (dbRes.rows[0]) {
+        const parsedCached = JSON.parse(String((dbRes.rows[0] as Record<string, unknown>).payload_json || '{}')) as Record<string, unknown>;
+        if (parsedCached && typeof parsedCached === 'object' && 'aiStatus' in parsedCached) {
+          if (serverVerdictMemoryCache.size > 1500) {
+            const oldest = serverVerdictMemoryCache.keys().next().value;
+            if (oldest) serverVerdictMemoryCache.delete(oldest);
+          }
+          serverVerdictMemoryCache.set(serverCacheKey, {
+            payload: parsedCached,
+            expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+          });
+          const cachedAi = parsedCached.aiAssessment as { verdict?: string; scamId?: string } | null;
+          const cachedScamId = cachedAi?.scamId || fallbackDeterministic.scamId;
+          const isThreat = cachedAi?.verdict === 'Potentially Fraudulent' || cachedAi?.verdict === 'Suspicious';
+          void recordTrafficStat({ isThreat, isCacheHit: true });
+          const count = await getScamDnaHitCount(cachedScamId);
+          res.json({ ...parsedCached, cacheHit: true, scamDna: { scamId: cachedScamId, count } });
+          return;
+        }
       }
-      parts.push({
-        text: `Analyze this cyber scam submission in ANY language or mixed transliterated script (English, Kannada/Kanglish, Hindi/Hinglish, Tamil, Telugu, Marathi, Bengali, or any global language).
+    } catch {
+      // Cache lookup fallback seamlessly proceeds to fresh scan
+    }
+
+    // 3. In-flight deduplication so 100 phones scanning identical item trigger only 1 upstream run
+    const existingFlight = inFlightScans.get(serverCacheKey);
+    if (existingFlight) {
+      const sharedResult = await existingFlight;
+      const sharedAi = sharedResult.aiAssessment as { verdict?: string; scamId?: string } | null;
+      const sharedScamId = sharedAi?.scamId || fallbackDeterministic.scamId;
+      const isThreat = sharedAi?.verdict === 'Potentially Fraudulent' || sharedAi?.verdict === 'Suspicious';
+      void recordTrafficStat({ isThreat, isCacheHit: true });
+      const count = await getScamDnaHitCount(sharedScamId);
+      res.json({ ...sharedResult, cacheHit: true, scamDna: { scamId: sharedScamId, count } });
+      return;
+    }
+
+    const parsedUrlIndicators = urlList.map((u) => parseUrlIndicator(u));
+    const isCleanAllowlistedPayload =
+      parsedUrlIndicators.length > 0 &&
+      parsedUrlIndicators.every(
+        (p) =>
+          p.isAllowlisted &&
+          !p.isHighRiskSpoof &&
+          !p.indicator.isCriticalSpoof &&
+          !p.indicator.isIpHost &&
+          !p.indicator.isShortener &&
+          !p.indicator.brandImpersonation &&
+          isAllowlistedHost(p.indicator.domain) &&
+          !p.indicator.hasCredentialSpoofing &&
+          !p.indicator.hasOpenRedirect &&
+          !p.indicator.hasPunycodeOrHomoglyph
+      );
+
+    const runFreshScan = withUpstreamConcurrencySlot(async (): Promise<Record<string, unknown>> => {
+      const [safeBrowsing, virusTotal, rawWhois, hiveAi, realityDefender] = await Promise.all([
+        checkGoogleSafeBrowsing(urlList),
+        checkVirusTotal(urlList, cleanSha256),
+        urlList[0] ? checkWhoisWithFallback(urlList[0]) : checkWhoisWithFallback(''),
+        checkHiveAi(attachedMediaB64, attachedMediaMime, cleanFileName),
+        checkRealityDefender(attachedMediaB64, attachedMediaMime, cleanFileName),
+      ]);
+
+      // Zero false positives: official allowlisted domains never trigger fresh-domain alerts
+      const whois = isCleanAllowlistedPayload
+        ? { ...rawWhois, isFreshDomain: false }
+        : rawWhois;
+
+      const ai = getGeminiClient();
+
+      if (!ai) {
+        return {
+          scamRadarCacheHit: false,
+          cacheHit: false,
+          scamRadarMatches,
+          aiStatus: 'fallback',
+          modelUsed: null,
+          aiStatusNote: 'Threat Engines + Multilingual Deterministic Engine active.',
+          safeBrowsing,
+          virusTotal,
+          whois,
+          hiveAi,
+          realityDefender,
+          aiAssessment: null,
+        };
+      }
+
+      const targetUiLang = UI_LANGUAGE_NAMES[cleanUiLang] || 'English';
+
+      try {
+        const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+        if (
+          attachedMediaB64 &&
+          typeof attachedMediaB64 === 'string' &&
+          typeof attachedMediaMime === 'string' &&
+          /^(image\/(png|jpeg|webp)|audio\/(mpeg|mp3|wav|ogg|webm|mp4)|video\/(mp4|webm))$/i.test(attachedMediaMime)
+        ) {
+          parts.push({
+            inlineData: {
+              mimeType: attachedMediaMime,
+              data: attachedMediaB64.replace(/^data:[^;]+;base64,/, ''),
+            },
+          });
+        }
+        parts.push({
+          text: `Analyze this cyber scam submission in ANY language or mixed transliterated script (English, Kannada/Kanglish, Hindi/Hinglish, Tamil, Telugu, Marathi, Bengali, or any global language).
 Channel: ${cleanChannel}
 Filename: ${cleanFileName || 'none'}
 User UI Language for summary & recommendedFirstAction: ${targetUiLang}
@@ -1916,52 +2558,121 @@ Content: ${cleanContent.slice(0, 4000)}
 
 Instructions:
 1. Detect the source language and normalize/translate the scam intent internally.
-2. Classify into Safe, Suspicious, or Potentially Fraudulent and map to the closest Veridex scamId taxonomy (e.g., voice_clone_digital_arrest for police/CBI/customs/parcel/video-call coercion even without URLs; upi_phishing_bank_fraud for KYC/UPI/AutoPay/Aadhaar/PAN pressure; viral_whatsapp_referral for cashback/forward bait; fake_loan_apk for .apk/instant loan; account_takeover_ghostpairing for 6-digit code/linked devices/cloned account; deepfake_sextortion for morphed/extortion media).
+2. Classify into Safe, Suspicious, or Potentially Fraudulent and map to the closest Veridex scamId taxonomy (e.g., voice_clone_digital_arrest for police/CBI/customs/parcel/video-call coercion even without URLs; upi_phishing_bank_fraud for KYC/UPI/AutoPay/Aadhaar/PAN pressure; viral_whatsapp_referral for cashback/forward bait; fake_loan_apk for .apk/instant loan; account_takeover_ghostpairing for 6-digit code/linked devices/cloned account; deepfake_sextortion for morphed/extortion media; benign_communication for clean/educational/official sites).
 3. Copy up to 8 exact verbatim substrings from the original input into highlightedRiskyPhrases so the UI can highlight them in their original language/script.
 4. Write summary (2 sentences) and recommendedFirstAction in ${targetUiLang}.`,
-      });
+        });
 
-      const { response, usedFallbackModel } = await generateAnalyzeWithRetryAndFallback(ai, parts);
-      const parsed = JSON.parse((response.text || '{}').trim());
-      res.json({
-        scamRadarCacheHit: false,
-        scamRadarMatches,
-        aiStatus: 'active',
-        modelUsed: null,
-        aiStatusNote: usedFallbackModel
-          ? 'Verified by Veridex Neural AI (Fast Core) + Threat Engines + Deterministic Rules'
-          : 'Verified by Veridex Neural AI + Threat Engines + Deterministic Rules',
-        safeBrowsing,
-        virusTotal,
-        whois,
-        hiveAi,
-        realityDefender,
-        aiAssessment: parsed,
-      });
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : 'Upstream AI analysis unavailable';
-      let cleanMsg = raw;
-      try {
-        const parsedErr = JSON.parse(raw) as { error?: { code?: number; message?: string } };
-        if (parsedErr?.error?.message) {
-          cleanMsg = `HTTP ${parsedErr.error.code || 503}: ${parsedErr.error.message.split('.')[0]}`;
+        const { response, usedFallbackModel } = await generateAnalyzeWithRetryAndFallback(ai, parts);
+        let parsed = JSON.parse((response.text || '{}').trim()) as {
+          verdict?: string;
+          scamId?: string;
+          aiRiskScore?: number;
+          [k: string]: unknown;
+        };
+
+        // Clamp clean allowlisted direct URL submissions safely
+        if (isCleanAllowlistedPayload && normalizeTextForCache(cleanContent).length <= 160) {
+          parsed = {
+            ...parsed,
+            verdict: 'Safe',
+            scamId: 'benign_communication',
+            aiRiskScore: Math.min(8, Math.max(0, Number(parsed.aiRiskScore || 0))),
+            highlightedRiskyPhrases: [],
+          };
         }
-      } catch {
-        cleanMsg = raw.replace(/[\r\n{}"]+/g, ' ').trim().slice(0, 90);
+
+        return {
+          scamRadarCacheHit: false,
+          cacheHit: false,
+          scamRadarMatches,
+          aiStatus: 'active',
+          modelUsed: null,
+          aiStatusNote: usedFallbackModel
+            ? 'Verified by Neural Semantic Triage (Fast Core) + Veridex Defense Subsystems'
+            : 'Verified by Neural Semantic Triage + Veridex Defense Subsystems',
+          safeBrowsing,
+          virusTotal,
+          whois,
+          hiveAi,
+          realityDefender,
+          aiAssessment: parsed,
+        };
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : 'Upstream analysis unavailable';
+        let cleanMsg = raw;
+        try {
+          const parsedErr = JSON.parse(raw) as { error?: { code?: number; message?: string } };
+          if (parsedErr?.error?.message) {
+            cleanMsg = `HTTP ${parsedErr.error.code || 503}: ${parsedErr.error.message.split('.')[0]}`;
+          }
+        } catch {
+          cleanMsg = raw.replace(/[\r\n{}"]+/g, ' ').trim().slice(0, 90);
+        }
+        cleanMsg = cleanMsg.replace(/\b(Google|Gemini|Vertex|Hive|Reality Defender|VirusTotal|WHOISXML|IP2WHOIS)\b/gi, 'Subsystem');
+        return {
+          scamRadarCacheHit: false,
+          cacheHit: false,
+          scamRadarMatches,
+          aiStatus: 'error',
+          modelUsed: null,
+          aiStatusNote: `Neural Semantic Triage fallback active (${cleanMsg}); deterministic subsystems completed verdict.`,
+          safeBrowsing,
+          virusTotal,
+          whois,
+          hiveAi,
+          realityDefender,
+          aiAssessment: null,
+        };
       }
-      res.json({
-        scamRadarCacheHit: false,
-        scamRadarMatches,
-        aiStatus: 'error',
-        modelUsed: null,
-        aiStatusNote: `AI check temporarily unavailable (${cleanMsg}); Threat APIs & deterministic engine completed triage.`,
-        safeBrowsing,
-        virusTotal,
-        whois,
-        hiveAi,
-        realityDefender,
-        aiAssessment: null,
-      });
+    });
+
+    inFlightScans.set(serverCacheKey, runFreshScan);
+    try {
+      const resultPayload = await runFreshScan;
+      if (resultPayload.aiStatus === 'active' || resultPayload.aiStatus === 'fallback') {
+        if (serverVerdictMemoryCache.size > 1500) {
+          const oldest = serverVerdictMemoryCache.keys().next().value;
+          if (oldest) serverVerdictMemoryCache.delete(oldest);
+        }
+        serverVerdictMemoryCache.set(serverCacheKey, {
+          payload: resultPayload,
+          expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        });
+        const nowIso = new Date().toISOString();
+        getAppDb()
+          .then((db) =>
+            db.execute({
+              sql: `INSERT OR REPLACE INTO verdict_cache (cache_key, sha256, lang, payload_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)`,
+              args: [
+                serverCacheKey,
+                canonicalBodyHash,
+                cleanUiLang,
+                JSON.stringify(resultPayload),
+                nowIso,
+                nowIso,
+              ],
+            })
+          )
+          .catch(() => {});
+      }
+
+      const freshAiVerdict = (resultPayload.aiAssessment as { verdict?: string; scamId?: string } | null)?.verdict;
+      const effectiveScamId =
+        (resultPayload.aiAssessment as { scamId?: string } | null)?.scamId ||
+        analyzeThreatDeterministic(cleanContent, 'Auto').scamId;
+      const scamDnaCount = await recordScamDnaHit(effectiveScamId);
+      const isThreat =
+        freshAiVerdict === 'Potentially Fraudulent' ||
+        freshAiVerdict === 'Suspicious' ||
+        Boolean((resultPayload.safeBrowsing as { flaggedUrls?: unknown[] } | undefined)?.flaggedUrls?.length) ||
+        Boolean((resultPayload.virusTotal as { maliciousCount?: number; fileFlagged?: boolean } | undefined)?.fileFlagged) ||
+        Number((resultPayload.virusTotal as { maliciousCount?: number } | undefined)?.maliciousCount || 0) > 0;
+      void recordTrafficStat({ isThreat, isCacheHit: false });
+      res.json({ ...resultPayload, scamDna: { scamId: effectiveScamId, count: scamDnaCount } });
+    } finally {
+      inFlightScans.delete(serverCacheKey);
     }
   });
 
@@ -2227,8 +2938,10 @@ RESPONSE STYLE:
     const envUser = getEnvSecret('ADMIN_USER_ID');
     const envPass = getEnvSecret('ADMIN_PASSCODE');
     if (envUser && envPass) {
-      const candidateUserBuf = Buffer.from(userId.trim(), 'utf8');
-      const envUserBuf = Buffer.from(envUser, 'utf8');
+      const candidateUserNorm = userId.trim().toLowerCase();
+      const envUserNorm = envUser.toLowerCase();
+      const candidateUserBuf = Buffer.from(candidateUserNorm, 'utf8');
+      const envUserBuf = Buffer.from(envUserNorm, 'utf8');
       const candidatePassBuf = Buffer.from(password.trim(), 'utf8');
       const envPassBuf = Buffer.from(envPass, 'utf8');
       const userOk =
@@ -2238,7 +2951,10 @@ RESPONSE STYLE:
         candidatePassBuf.length === envPassBuf.length &&
         crypto.timingSafeEqual(candidatePassBuf, envPassBuf);
       if (!userOk || !passOk) {
-        res.status(401).json({ error: 'Invalid admin credentials.' });
+        res.status(401).json({
+          error:
+            'Invalid admin credentials. Check your ADMIN_USER_ID / ADMIN_PASSCODE secrets and restart the server after updates, or use Verified Google Admin unlock below.',
+        });
         return;
       }
       res.json({ token: createAdminToken(envUser), adminUserId: envUser });
@@ -2251,8 +2967,8 @@ RESPONSE STYLE:
       return;
     }
 
-    const candidateHash = hashPassword(password, claimed.salt);
-    const idMatches = userId.trim() === claimed.adminUserId;
+    const candidateHash = hashPassword(password.trim(), claimed.salt);
+    const idMatches = userId.trim().toLowerCase() === claimed.adminUserId.toLowerCase();
     const hashMatches =
       candidateHash.length === claimed.passwordHash.length &&
       crypto.timingSafeEqual(Buffer.from(candidateHash), Buffer.from(claimed.passwordHash));
@@ -2263,6 +2979,21 @@ RESPONSE STYLE:
     }
 
     res.json({ token: createAdminToken(claimed.adminUserId), adminUserId: claimed.adminUserId });
+  });
+
+  app.post('/api/admin/google-login', async (req, res) => {
+    const idToken = extractBearerToken(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Google verification token is required.' });
+      return;
+    }
+    const verifiedUser = await verifyFirebaseIdToken(idToken);
+    const bootstrapEmail = (getEnvSecret('BOOTSTRAP_ADMIN_EMAIL') || 'preetamsk17@gmail.com').toLowerCase();
+    if (!verifiedUser || !verifiedUser.emailVerified || verifiedUser.email.toLowerCase() !== bootstrapEmail) {
+      res.status(403).json({ error: 'Verified primary administrator Google account is required.' });
+      return;
+    }
+    res.json({ token: createAdminToken(verifiedUser.email), adminUserId: verifiedUser.email });
   });
 
   app.get('/api/admin/store', requireAdminAuth, (_req, res) => {
@@ -2699,6 +3430,16 @@ RESPONSE STYLE:
     }
   });
 
+  app.get('/api/admin/traffic-stats', requireAdminAuth, async (_req, res) => {
+    try {
+      const db = await getAppDb();
+      const trafficStats = await getTrafficStats(db);
+      res.json(trafficStats);
+    } catch {
+      res.status(500).json({ error: 'Unable to compute live traffic stats.' });
+    }
+  });
+
   app.post('/api/admin/storage/cleanup', requireAdminAuth, async (req, res) => {
     const { action } = req.body as { action?: unknown };
     if (
@@ -2774,7 +3515,87 @@ RESPONSE STYLE:
     next();
   });
 
+  app.get('/favicon.ico', (_req, res) => {
+    const publicPng = path.resolve(__dirname, 'public', 'pwa-192x192.png');
+    const distPng = path.resolve(__dirname, 'dist', 'pwa-192x192.png');
+    const targetPng = fs.existsSync(publicPng) ? publicPng : distPng;
+    if (fs.existsSync(targetPng)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(targetPng);
+      return;
+    }
+    const publicSvg = path.resolve(__dirname, 'public', 'icon.svg');
+    if (fs.existsSync(publicSvg)) {
+      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(publicSvg);
+      return;
+    }
+    res.status(204).end();
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    const publicPath = path.resolve(__dirname, 'public', 'sitemap.xml');
+    const distPath = path.resolve(__dirname, 'dist', 'sitemap.xml');
+    const targetPath = fs.existsSync(publicPath) ? publicPath : distPath;
+    if (fs.existsSync(targetPath)) {
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(fs.readFileSync(targetPath, 'utf8'));
+      return;
+    }
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://verdixshield.in/</loc><priority>1.0</priority></url>\n  <url><loc>https://verdixshield.in/privacy</loc><priority>0.6</priority></url>\n</urlset>`
+    );
+  });
+
+  app.get('/robots.txt', (_req, res) => {
+    const publicPath = path.resolve(__dirname, 'public', 'robots.txt');
+    const distPath = path.resolve(__dirname, 'dist', 'robots.txt');
+    const targetPath = fs.existsSync(publicPath) ? publicPath : distPath;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    if (fs.existsSync(targetPath)) {
+      res.send(fs.readFileSync(targetPath, 'utf8'));
+      return;
+    }
+    res.send('User-agent: *\nAllow: /\n\nSitemap: https://verdixshield.in/sitemap.xml\n');
+  });
+
   const httpServer = http.createServer(app);
+
+  const buildVerifyOgHtml = async (rawHtml: string, urlPath: string): Promise<string> => {
+    const match = urlPath.match(/^\/verify\/(VRX-\d{4}-[A-Z0-9]{6})\/?$/i);
+    if (!match) return rawHtml;
+    const cleanId = normalizeLedgerId(match[1]);
+    try {
+      const db = await getAppDb();
+      const rowRes = await db.execute({
+        sql: `SELECT ledger_id, verdict, risk_score, scam_label, sha256 FROM signed_verdicts WHERE ledger_id = ? LIMIT 1`,
+        args: [cleanId],
+      });
+      if (!rowRes.rows[0]) return rawHtml;
+      const r = rowRes.rows[0] as Record<string, unknown>;
+      const ogTitle = escapeHtmlAttr(
+        `Veridex Alert ${String(r.ledger_id)}: ${String(r.verdict)} (${Number(r.risk_score || 0)}/100)`
+      );
+      const ogDesc = escapeHtmlAttr(
+        `Verified Ed25519 Report — ${String(r.scam_label || 'Forensic Check')}. SHA-256: ${String(r.sha256 || '').slice(0, 20)}...`
+      );
+      return rawHtml
+        .replace(/<title>[\s\S]*?<\/title>/i, `<title>${ogTitle}</title>`)
+        .replace(
+          /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+          `<meta property="og:title" content="${ogTitle}" />`
+        )
+        .replace(
+          /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+          `<meta property="og:description" content="${ogDesc}" />`
+        );
+    } catch {
+      return rawHtml;
+    }
+  };
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -2787,10 +3608,31 @@ RESPONSE STYLE:
       },
       appType: 'spa',
     });
+    app.get('/verify/:ledgerId', async (req, res, next) => {
+      try {
+        const indexPath = path.resolve(__dirname, 'index.html');
+        const template = fs.readFileSync(indexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const withOg = await buildVerifyOgHtml(transformed, req.path);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(withOg);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { dotfiles: 'deny' }));
+    app.get('/verify/:ledgerId', async (req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
+      try {
+        const html = fs.readFileSync(indexPath, 'utf8');
+        const withOg = await buildVerifyOgHtml(html, req.path);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withOg);
+      } catch {
+        res.sendFile(indexPath);
+      }
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

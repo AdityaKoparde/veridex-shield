@@ -10,6 +10,7 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
@@ -410,6 +411,103 @@ export async function deleteUserAccountAndData(user: User): Promise<void> {
     if (auth.currentUser) {
       await signOut(auth).catch(() => {});
     }
+  }
+}
+
+export interface VerdictCacheRecord {
+  sha256: string;
+  ledgerId: string;
+  verdict: ThreatVerdict;
+  riskScore: number;
+  textScore: number;
+  urlScore: number;
+  behaviorScore: number;
+  scamCategory: string;
+  scamLabel: string;
+  channelDetected: AnalysisChannel;
+  reasons: string[];
+  aiSummary?: string;
+  aiStatusNote?: string;
+  language: string;
+}
+
+const VALID_CACHE_LANGUAGES = new Set(['en', 'kn', 'hi', 'ta', 'te', 'mr', 'bn']);
+const VALID_CACHE_CHANNELS = new Set<AnalysisChannel>([
+  'Auto',
+  'SMS',
+  'Email',
+  'URL',
+  'Payment Request',
+  'Media / APK',
+]);
+const VALID_CACHE_VERDICTS = new Set<ThreatVerdict>(['Safe', 'Suspicious', 'Potentially Fraudulent']);
+
+export async function getCachedVerdictFirestore(sha256: string): Promise<VerdictCacheRecord | null> {
+  const cleanSha = (sha256 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleanSha)) return null;
+  try {
+    const snap = await Promise.race([
+      getDoc(doc(db, 'verdict_cache', cleanSha)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    if (!snap || !snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    const verdict = data.verdict as ThreatVerdict;
+    const channelDetected = data.channelDetected as AnalysisChannel;
+    if (!VALID_CACHE_VERDICTS.has(verdict) || !VALID_CACHE_CHANNELS.has(channelDetected)) {
+      return null;
+    }
+    return {
+      sha256: cleanSha,
+      ledgerId: String(data.ledgerId || '').slice(0, 32),
+      verdict,
+      riskScore: Math.max(0, Math.min(100, Math.round(Number(data.riskScore || 0)))),
+      textScore: Math.max(0, Math.min(60, Math.round(Number(data.textScore || 0)))),
+      urlScore: Math.max(0, Math.min(35, Math.round(Number(data.urlScore || 0)))),
+      behaviorScore: Math.max(0, Math.min(25, Math.round(Number(data.behaviorScore || 0)))),
+      scamCategory: String(data.scamCategory || 'benign_communication').slice(0, 80),
+      scamLabel: String(data.scamLabel || 'Legitimate Communication').slice(0, 120),
+      channelDetected,
+      reasons: Array.isArray(data.reasons)
+        ? data.reasons.filter((r): r is string => typeof r === 'string').slice(0, 12).map((r) => r.slice(0, 200))
+        : [],
+      aiSummary: typeof data.aiSummary === 'string' ? data.aiSummary.slice(0, 800) : undefined,
+      aiStatusNote: typeof data.aiStatusNote === 'string' ? data.aiStatusNote.slice(0, 240) : undefined,
+      language: VALID_CACHE_LANGUAGES.has(String(data.language)) ? String(data.language) : 'en',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedVerdictFirestore(entry: VerdictCacheRecord): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const cleanSha = (entry.sha256 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleanSha)) return;
+  const cacheRef = doc(db, 'verdict_cache', cleanSha);
+  try {
+    const existing = await getDoc(cacheRef);
+    if (existing.exists()) return;
+    await setDoc(cacheRef, {
+      sha256: cleanSha,
+      ledgerId: entry.ledgerId.slice(0, 32),
+      verdict: VALID_CACHE_VERDICTS.has(entry.verdict) ? entry.verdict : 'Safe',
+      riskScore: Math.max(0, Math.min(100, Math.round(entry.riskScore))),
+      textScore: Math.max(0, Math.min(60, Math.round(entry.textScore))),
+      urlScore: Math.max(0, Math.min(35, Math.round(entry.urlScore))),
+      behaviorScore: Math.max(0, Math.min(25, Math.round(entry.behaviorScore))),
+      scamCategory: (entry.scamCategory || 'benign_communication').slice(0, 80),
+      scamLabel: (entry.scamLabel || 'Legitimate Communication').slice(0, 120),
+      channelDetected: VALID_CACHE_CHANNELS.has(entry.channelDetected) ? entry.channelDetected : 'Auto',
+      reasons: entry.reasons.slice(0, 12).map((r) => r.slice(0, 200)),
+      aiSummary: (entry.aiSummary || '').slice(0, 800),
+      aiStatusNote: (entry.aiStatusNote || '').slice(0, 240),
+      language: VALID_CACHE_LANGUAGES.has(entry.language) ? entry.language : 'en',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking best-effort shared cache write
   }
 }
 

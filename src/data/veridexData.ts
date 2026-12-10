@@ -104,7 +104,7 @@ export const VIRAL_REFERRAL_TIERS: ViralReferralTier[] = [
     summary: 'You spotted a fake viral gift/referral link (e.g., Airtel ₹2,000 Diwali gift on bviac.buzz) and want to neutralize it before friends click.',
     steps: [
       'Generate a WHOIS / Cloudflare Registrar Abuse takedown email directly from Veridex.',
-      'Submit the phishing URL to Google Safe Browsing & Microsoft SmartScreen so Chrome/Safari show a red warning screen.',
+      'Submit the phishing URL via Web & Sandbox Telemetry & Browser Blocklists so modern browsers display an immediate warning shield.',
       'Post the 1-tap English/Kannada Chain-Breaker card in the WhatsApp group immediately.',
       'Report the sender number on Sanchar Saathi Chakshu (sancharsaathi.gov.in).',
     ],
@@ -112,7 +112,7 @@ export const VIRAL_REFERRAL_TIERS: ViralReferralTier[] = [
       'WARNING: Do NOT click or forward this link. It is a viral phishing scam harvesting phone numbers and installing spyware APKs. Official telecom/bank offers never require forwarding to 10 groups.',
     chainBreakerKn:
       'ಎಚ್ಚರಿಕೆ: ಈ ಲಿಂಕ್ ಅನ್ನು ಕ್ಲಿಕ್ ಮಾಡಬೇಡಿ ಅಥವಾ ಫಾರ್ವರ್ಡ್ ಮಾಡಬೇಡಿ. ಇದು ನಕಲಿ ಫಿಶಿಂಗ್ ಲಿಂಕ್ ಆಗಿದ್ದು ಫೋನ್ ನಂಬರ್ ಮತ್ತು ಬ್ಯಾಂಕ್ ವಿವರಗಳನ್ನು ಕದಿಯುತ್ತದೆ.',
-    primaryActionLabel: 'Report to Google Safe Browsing',
+    primaryActionLabel: 'Submit to Browser Phish Blocklist',
     primaryActionUrl: 'https://safebrowsing.google.com/safebrowsing/report_phish/',
   },
   {

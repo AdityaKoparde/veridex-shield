@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Database,
@@ -17,6 +18,7 @@ import {
   Trash2,
   UserX,
   Users,
+  Zap,
 } from 'lucide-react';
 import type {
   AdminUserReview,
@@ -29,6 +31,9 @@ import { useLanguage } from '../contexts/LanguageContext';
 interface AdminPortalPanelProps {
   serverAdminToken: string | null;
   serverAdminStatus: ServerAdminStatus;
+  isGoogleAdmin?: boolean;
+  googleEmail?: string | null;
+  onAdminGoogleLogin?: () => Promise<{ ok: boolean; error?: string }>;
   onAdminBootstrap: (
     userId: string,
     password: string
@@ -51,6 +56,9 @@ function formatBytes(bytes: number): string {
 export const AdminPortalPanel: React.FC<AdminPortalPanelProps> = ({
   serverAdminToken,
   serverAdminStatus,
+  isGoogleAdmin,
+  googleEmail,
+  onAdminGoogleLogin,
   onAdminBootstrap,
   onAdminLogin,
   onAdminLogout,
@@ -331,6 +339,29 @@ export const AdminPortalPanel: React.FC<AdminPortalPanelProps> = ({
               {serverAdminStatus.needsBootstrap ? 'Configure & Unlock Admin' : 'Unlock Admin Portal'}
             </span>
           </button>
+
+          {isGoogleAdmin && onAdminGoogleLogin && (
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={async () => {
+                setAuthError('');
+                setAuthBusy(true);
+                try {
+                  const res = await onAdminGoogleLogin();
+                  if (!res.ok) {
+                    setAuthError(res.error || 'Could not unlock using Google admin account.');
+                  }
+                } finally {
+                  setAuthBusy(false);
+                }
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/12 px-4 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60 transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Unlock with Verified Google Admin ({googleEmail})</span>
+            </button>
+          )}
         </form>
       </section>
     );
@@ -362,7 +393,7 @@ export const AdminPortalPanel: React.FC<AdminPortalPanelProps> = ({
             type="button"
             onClick={() => void fetchAllAdminData()}
             disabled={loadingData}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-[#00F0FF]/50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-xs font-semibold text-slate-200 hover:border-[#00F0FF]/50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
@@ -370,7 +401,7 @@ export const AdminPortalPanel: React.FC<AdminPortalPanelProps> = ({
           <button
             type="button"
             onClick={onAdminLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#FF2E63]/40 bg-[#FF2E63]/10 px-3 py-1.5 text-xs font-bold text-[#FF8AA8] hover:bg-[#FF2E63] hover:text-white transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#FF2E63]/40 bg-[#FF2E63]/10 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-xs font-bold text-[#FF8AA8] hover:bg-[#FF2E63] hover:text-white transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Lock Admin</span>
@@ -378,8 +409,53 @@ export const AdminPortalPanel: React.FC<AdminPortalPanelProps> = ({
         </div>
       </div>
 
+      {/* Live Traffic & Protection Metrics */}
+      <section aria-label="Live Traffic and Protection Metrics" className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="hud-card rounded-2xl p-4 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <span>Total Scans</span>
+            <Activity className="w-3.5 h-3.5 text-[#00F0FF]" aria-hidden="true" />
+          </div>
+          <div className="font-mono text-2xl font-bold text-[#00F0FF] tabular-nums">
+            {storageStats?.trafficStats?.totalScans ?? 0}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Cumulative triage executions
+          </div>
+        </div>
+
+        <div className="hud-card rounded-2xl p-4 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <span>Threats Blocked</span>
+            <ShieldAlert className="w-3.5 h-3.5 text-[#FF2E63]" aria-hidden="true" />
+          </div>
+          <div className="font-mono text-2xl font-bold text-[#FF2E63] tabular-nums">
+            {storageStats?.trafficStats?.threatsBlocked ?? 0}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Suspicious &amp; Fraudulent intercepts
+          </div>
+        </div>
+
+        <div className="hud-card rounded-2xl p-4 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <span>Deterministic Cache Hits</span>
+            <Zap className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+          </div>
+          <div className="font-mono text-2xl font-bold text-emerald-400 tabular-nums">
+            {storageStats?.trafficStats?.cacheHits ?? 0}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Instant cross-device verdict parity
+            {storageStats?.trafficStats?.updatedAt
+              ? ` · ${new Date(storageStats.trafficStats.updatedAt).toLocaleTimeString()}`
+              : ''}
+          </div>
+        </div>
+      </section>
+
       {/* Sub-Section Switcher */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B132B] p-1 w-fit">
+      <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0B132B] p-1 w-full sm:w-fit overflow-x-auto whitespace-nowrap no-scrollbar">
         {[
           { id: 'users' as const, label: `User Scan Logs (${groupedUsers.length})`, icon: Users },
           { id: 'reviews' as const, label: `Review Moderation (${adminReviews.length})`, icon: MessageSquare },
@@ -389,7 +465,7 @@ export const AdminPortalPanel: React.FC<AdminPortalPanelProps> = ({
             key={id}
             type="button"
             onClick={() => setAdminSection(id)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               adminSection === id ? 'bg-[#00F0FF] text-[#060B19]' : 'text-slate-300 hover:text-white'
             }`}
           >

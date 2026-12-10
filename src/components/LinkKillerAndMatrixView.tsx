@@ -22,8 +22,12 @@ import {
 } from '../data/veridexData';
 import {
   RESOLUTION_BLUEPRINTS,
+  parseDomainParts,
   parsePaymentScreenshotText,
+  parseUrlIndicator,
+  type ParsedUrlIndicator,
   type ScamTaxonomyId,
+  type ThreatVerdict,
 } from '../utils/scamEngine';
 import {
   buildBankFreezeMailto,
@@ -43,6 +47,11 @@ interface WhoisLookupResult {
   registrarName: string | null;
   abuseEmail: string | null;
   status: string;
+  safeBrowsing?: { checked: boolean; flaggedUrls: string[]; status: string } | null;
+  urlAnalysis?: ParsedUrlIndicator | null;
+  deterministicScore?: number;
+  deterministicVerdict?: ThreatVerdict;
+  deterministicReasons?: string[];
 }
 
 const MATRIX_CATEGORIES: ScamTaxonomyId[] = [
@@ -115,9 +124,18 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
     }
   })();
 
+  const instantUrlCheck = suspiciousUrl.trim()
+    ? parseUrlIndicator(suspiciousUrl.trim()).indicator
+    : null;
+  const targetRootDomain =
+    whoisData?.domain ||
+    instantUrlCheck?.registrableDomain ||
+    parseDomainParts(parsedDomain).registrableDomain ||
+    parsedDomain;
+
   const registrarEmail = buildRegistrarAbuseEmail(
     suspiciousUrl,
-    parsedDomain,
+    targetRootDomain,
     whoisData
       ? {
           registrarName: whoisData.registrarName,
@@ -299,31 +317,91 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
               </button>
             </div>
 
+            {instantUrlCheck && (
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+                  instantUrlCheck.isCriticalSpoof || instantUrlCheck.hasCredentialSpoofing || instantUrlCheck.hasOpenRedirect
+                    ? 'border-[#FF2E63]/55 bg-[#FF2E63]/12 text-slate-100'
+                    : instantUrlCheck.isShortener || instantUrlCheck.suspiciousTld
+                      ? 'border-amber-400/45 bg-amber-950/20 text-slate-100'
+                      : 'border-white/10 bg-[#060B19]/60 text-slate-300'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-mono text-white flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      Registrable Root:{' '}
+                      <strong className="text-[#00F0FF]">{instantUrlCheck.registrableDomain || parsedDomain}</strong>
+                    </span>
+                    {instantUrlCheck.publicSuffix && (
+                      <span className="text-slate-400">Suffix: .{instantUrlCheck.publicSuffix}</span>
+                    )}
+                    {instantUrlCheck.subdomain && (
+                      <span className="text-slate-400">Subdomain: {instantUrlCheck.subdomain}</span>
+                    )}
+                  </div>
+                  {instantUrlCheck.isCriticalSpoof && (
+                    <span className="rounded bg-[#FF2E63]/20 border border-[#FF2E63]/50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#FF8AA8]">
+                      CRITICAL BRAND SPOOF
+                    </span>
+                  )}
+                </div>
+                {instantUrlCheck.decodedDomain && instantUrlCheck.decodedDomain !== instantUrlCheck.domain && (
+                  <div className="font-mono text-[11px] text-amber-300">
+                    Decoded Punycode / IDN Host: {instantUrlCheck.decodedDomain}
+                  </div>
+                )}
+                {instantUrlCheck.flags.length > 0 && (
+                  <div className="text-[11px] text-slate-200">
+                    {instantUrlCheck.flags.join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
+
             {whoisData && (
               <div
                 className={`rounded-xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3 ${
-                  whoisData.isFreshDomain
+                  whoisData.isFreshDomain ||
+                  whoisData.deterministicVerdict === 'Potentially Fraudulent' ||
+                  whoisData.safeBrowsing?.flaggedUrls?.length
                     ? 'border-[#FF2E63]/45 bg-[#FF2E63]/10 text-slate-100'
                     : 'border-white/10 bg-[#060B19]/70 text-slate-200'
                 }`}
               >
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                   <div className="font-semibold text-white">
                     {whoisData.status}{' '}
                     <span className="font-mono text-[#00F0FF]">({whoisData.provider})</span>
                   </div>
-                  <div className="text-slate-300">
-                    Domain: <span className="font-mono text-white">{whoisData.domain || parsedDomain}</span>
-                    {whoisData.registrarName ? ` · Registrar: ${whoisData.registrarName}` : ''}
-                    {whoisData.abuseEmail ? ` · Abuse: ${whoisData.abuseEmail}` : ''}
-                    {typeof whoisData.domainAgeDays === 'number' ? ` · Age: ${whoisData.domainAgeDays}d` : ''}
+                  <div className="text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px]">
+                    <span>Root: <span className="text-white">{whoisData.domain || targetRootDomain}</span></span>
+                    {whoisData.createdDate && <span>Created: {whoisData.createdDate.slice(0, 10)}</span>}
+                    {typeof whoisData.domainAgeDays === 'number' && <span>Age: {whoisData.domainAgeDays}d</span>}
+                    {whoisData.registrarName && <span>Registrar: {whoisData.registrarName}</span>}
+                    {whoisData.abuseEmail && <span>Abuse: {whoisData.abuseEmail}</span>}
                   </div>
+                  {(whoisData.safeBrowsing?.status || typeof whoisData.deterministicScore === 'number') && (
+                    <div className="text-[11px] text-slate-300">
+                      {whoisData.safeBrowsing?.status ? `Threat Sandbox: ${whoisData.safeBrowsing.status}` : ''}
+                      {typeof whoisData.deterministicScore === 'number'
+                        ? ` · Score: ${whoisData.deterministicScore}/100 (${whoisData.deterministicVerdict})`
+                        : ''}
+                    </div>
+                  )}
                 </div>
-                {whoisData.isFreshDomain && (
-                  <span className="font-bold text-[#FF2E63] tabular-nums whitespace-nowrap">
-                    &lt;30 Days Fresh Domain Alert
-                  </span>
-                )}
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  {whoisData.isFreshDomain && (
+                    <span className="font-bold text-[#FF2E63] tabular-nums whitespace-nowrap">
+                      &lt;30 Days Fresh Domain Alert
+                    </span>
+                  )}
+                  {whoisData.safeBrowsing?.flaggedUrls && whoisData.safeBrowsing.flaggedUrls.length > 0 && (
+                    <span className="font-bold text-[#FF2E63] whitespace-nowrap">
+                      Web Sandbox Blacklisted
+                    </span>
+                  )}
+                </div>
               </div>
             )}
           </section>
@@ -410,7 +488,7 @@ export const LinkKillerAndMatrixView: React.FC<{ initialStep?: 1 | 2 | 3 }> = ({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 hover:border-[#00F0FF]/45 whitespace-nowrap"
                 >
                   <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Abuse Email ({whoisData?.abuseEmail || parsedDomain})</span>
+                  <span>Abuse Email ({whoisData?.abuseEmail || targetRootDomain})</span>
                 </a>
 
                 <button

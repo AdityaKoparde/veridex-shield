@@ -15,6 +15,15 @@ const VERIDEX_PWA_MANIFEST: Partial<ManifestOptions> = {
   display: 'standalone',
   start_url: '/',
   scope: '/',
+  share_target: {
+    action: '/',
+    method: 'GET',
+    params: {
+      title: 'share_title',
+      text: 'share_text',
+      url: 'share_url',
+    },
+  },
   icons: [
     {
       src: '/pwa-192x192.png',
@@ -45,11 +54,13 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'robots.txt', 'sitemap.xml'],
         manifest: VERIDEX_PWA_MANIFEST,
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
           cleanupOutdatedCaches: true,
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [

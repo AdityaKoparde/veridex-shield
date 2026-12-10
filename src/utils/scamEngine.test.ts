@@ -3,10 +3,19 @@ import assert from 'node:assert/strict';
 import {
   analyzeThreatDeterministic,
   computeEvaluationMetrics,
+  decodePunycodeDomain,
+  isAllowlistedHost,
+  parseDomainParts,
   parsePaymentScreenshotText,
+  parseUrlIndicator,
   RESOLUTION_BLUEPRINTS,
 } from './scamEngine';
-import { buildRegistrarAbuseEmail } from './forensics';
+import { buildRegistrarAbuseEmail, normalizeInputForHash } from './forensics';
+import {
+  extractMediaMetadataFromBytes,
+  inspectApkBytes,
+  parseUpiPaymentUri,
+} from './binaryForensics';
 import {
   buildDeterministicChatReply,
   extractChatActionPills,
@@ -233,4 +242,226 @@ test('sanitizePlainInput strips ASCII control characters and enforces max length
   assert.equal(sanitizePlainInput('hello\u0000\u0007world', 20), 'helloworld');
   assert.equal(sanitizePlainInput('abcdefghij', 5), 'abcde');
 });
+
+test('zero false positives: allowlists official .gov.in, .nic.in, RBI/NPCI, verdixshield.in, and Indian banks at Safe <= 8%', () => {
+  const allowlistedUrls = [
+    'https://uidai.gov.in/',
+    'https://cybercrime.gov.in/',
+    'https://parichay.nic.in/',
+    'https://rbi.org.in/',
+    'https://npci.org.in/',
+    'https://sbi.co.in/',
+    'https://onlinesbi.sbi/',
+    'https://www.hdfcbank.com/',
+    'https://www.icicibank.com/',
+    'https://www.axisbank.com/',
+    'https://www.kotak.com/',
+    'https://www.bankofbaroda.in/',
+    'https://canarabank.com/',
+    'https://www.pnbindia.in/',
+    'https://verdixshield.in/',
+  ];
+  for (const url of allowlistedUrls) {
+    const res = analyzeThreatDeterministic(url, 'URL');
+    assert.equal(res.verdict, 'Safe', `Expected ${url} to be Safe, got ${res.verdict}`);
+    assert.ok(res.breakdown.totalScore <= 8, `Expected <= 8 for ${url}, got ${res.breakdown.totalScore}`);
+  }
+  assert.equal(isAllowlistedHost('myaadhaar.uidai.gov.in'), true);
+  assert.equal(isAllowlistedHost('sbi.co.in.evil.com'), false);
+});
+
+test('zero false positives: neutral educational/receipt text mentioning OTP, KYC, UPI, Aadhaar stays Safe', () => {
+  const benignText =
+    'How to link Aadhaar and complete normal bank KYC at your branch using UPI without ever sharing your OTP.';
+  const res = analyzeThreatDeterministic(benignText, 'Auto');
+  assert.equal(res.verdict, 'Safe');
+  assert.ok(res.breakdown.totalScore < 28, `Expected benign text < 28, got ${res.breakdown.totalScore}`);
+
+  const externalClean = analyzeThreatDeterministic('https://en.wikipedia.org/wiki/India', 'URL');
+  assert.equal(externalClean.verdict, 'Safe');
+});
+
+test('anti-spoofing catches @ credential spoofing, external open-redirect, Punycode, and brand clones', () => {
+  const atSpoof = analyzeThreatDeterministic('https://sbi.co.in@evil-phish.com/login', 'URL');
+  assert.equal(atSpoof.urlIndicators[0].hasCredentialSpoofing, true);
+  assert.notEqual(atSpoof.verdict, 'Safe');
+
+  const openRedirect = analyzeThreatDeterministic(
+    'https://sbi.co.in/?redirect=https://evil-phish.com/steal',
+    'URL'
+  );
+  assert.equal(openRedirect.urlIndicators[0].hasOpenRedirect, true);
+  assert.notEqual(openRedirect.verdict, 'Safe');
+
+  const cloneDomain = analyzeThreatDeterministic('https://sb1-kyc.com/verify', 'URL');
+  assert.ok((cloneDomain.urlIndicators[0].brandImpersonation || '').includes('SBI'));
+  assert.notEqual(cloneDomain.verdict, 'Safe');
+
+  const punycode = analyzeThreatDeterministic('https://xn--sbi-verify-x9a.com/login', 'URL');
+  assert.equal(punycode.urlIndicators[0].hasPunycodeOrHomoglyph, true);
+  assert.notEqual(punycode.verdict, 'Safe');
+});
+
+test('normalizes whitespace, CRLF, and zero-width characters identically across devices', () => {
+  const rawA = '  Hello\u200B  World \r\n Test  ';
+  const rawB = 'Hello World\n  Test';
+  assert.equal(normalizeInputForHash(rawA), normalizeInputForHash(rawB));
+});
+
+test('inspectApkBytes detects ZIP header, AndroidManifest.xml, and dangerous permissions', () => {
+  const payload =
+    'PK\x03\x04AndroidManifest.xml classes.dex android.permission.BIND_ACCESSIBILITY_SERVICE android.permission.READ_SMS';
+  const bytes = new TextEncoder().encode(payload);
+  const res = inspectApkBytes(bytes);
+  assert.equal(res.isValidZip, true);
+  assert.equal(res.hasAndroidManifest, true);
+  assert.equal(res.hasClassesDex, true);
+  assert.ok(res.allPermissions.includes('BIND_ACCESSIBILITY_SERVICE'));
+  assert.ok(res.allPermissions.includes('READ_SMS'));
+  assert.ok(res.riskBoost >= 30);
+});
+
+test('parseUpiPaymentUri extracts payee VPA, amount, mode, and flags fraudulent collect/KYC lures', () => {
+  const clean = parseUpiPaymentUri(
+    'upi://pay?pa=merchant@okicici&pn=FreshMart&am=250.00&cu=INR&mc=5411&tr=TXN9981&tn=Groceries'
+  );
+  assert.ok(clean);
+  assert.equal(clean.actionType, 'pay');
+  assert.equal(clean.payeeVpa, 'merchant@okicici');
+  assert.equal(clean.amountInr, '250.00');
+  assert.equal(clean.suspiciousFlags.length, 0);
+
+  const scam = parseUpiPaymentUri(
+    'upi://collect?pa=refunddesk@ybl&pn=SBI%20KYC&am=9500&cu=INR&tn=KYC%20Refund%20Verification'
+  );
+  assert.ok(scam);
+  assert.equal(scam.actionType, 'collect');
+  assert.ok(scam.suspiciousFlags.length >= 2);
+  assert.ok(scam.riskBoost >= 25);
+});
+
+test('extractMediaMetadataFromBytes inspects PNG dimensions and C2PA markers cleanly', () => {
+  // Minimal PNG header + IHDR (120x80) + tEXt software + caBX marker
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // PNG signature
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, // IHDR len=13
+    0x00, 0x00, 0x00, 0x78, // width=120
+    0x00, 0x00, 0x00, 0x50, // height=80
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // remaining IHDR + CRC
+    0x00, 0x00, 0x00, 0x04, 0x63, 0x61, 0x42, 0x58, // caBX len=4
+    0x63, 0x32, 0x70, 0x61, 0x00, 0x00, 0x00, 0x00, // "c2pa" + CRC
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0x00, 0x00, 0x00, 0x00, // IEND
+  ]);
+  const meta = extractMediaMetadataFromBytes(pngBytes, 'image/png', 'sample.png');
+  assert.equal(meta.format, 'PNG');
+  assert.equal(meta.width, 120);
+  assert.equal(meta.height, 80);
+  assert.equal(meta.c2paDetected, true);
+});
+
+test('parseDomainParts enforces strict dot boundaries for Indian official suffixes', () => {
+  const uidai = parseDomainParts('myaadhaar.uidai.gov.in');
+  assert.equal(uidai.publicSuffix, 'gov.in');
+  assert.equal(uidai.registrableDomain, 'uidai.gov.in');
+  assert.equal(uidai.subdomain, 'myaadhaar');
+
+  const iit = parseDomainParts('portal.iitb.ac.in');
+  assert.equal(iit.publicSuffix, 'ac.in');
+  assert.equal(iit.registrableDomain, 'iitb.ac.in');
+  assert.equal(iit.subdomain, 'portal');
+
+  const spoofSub = parseDomainParts('uidai.gov.in.evil.com');
+  assert.equal(spoofSub.publicSuffix, 'com');
+  assert.equal(spoofSub.registrableDomain, 'evil.com');
+  assert.equal(spoofSub.subdomain, 'uidai.gov.in');
+
+  const hyphenSpoof = parseDomainParts('login.uidai-gov.in');
+  assert.equal(hyphenSpoof.publicSuffix, 'in');
+  assert.equal(hyphenSpoof.registrableDomain, 'uidai-gov.in');
+  assert.equal(hyphenSpoof.subdomain, 'login');
+});
+
+test('flags hyphenated official-TLD spoofs and embedded official subdomains as CRITICAL BRAND SPOOF >= 85', () => {
+  const hyphenRes = analyzeThreatDeterministic(
+    'Hello sir please verify your details at https://uidai-gov.in/kyc',
+    'Auto'
+  );
+  assert.equal(hyphenRes.verdict, 'Potentially Fraudulent');
+  assert.ok(hyphenRes.breakdown.totalScore >= 85, `Expected >= 85, got ${hyphenRes.breakdown.totalScore}`);
+  assert.equal(hyphenRes.urlIndicators[0].isHyphenatedOfficialTldSpoof, true);
+  assert.equal(hyphenRes.urlIndicators[0].isCriticalSpoof, true);
+
+  const embedRes = analyzeThreatDeterministic('https://uidai.gov.in.evil.com/update', 'URL');
+  assert.equal(embedRes.verdict, 'Potentially Fraudulent');
+  assert.ok(embedRes.breakdown.totalScore >= 85, `Expected >= 85, got ${embedRes.breakdown.totalScore}`);
+  assert.equal(embedRes.urlIndicators[0].isEmbeddedOfficialSubdomainSpoof, true);
+  assert.equal(embedRes.urlIndicators[0].registrableDomain, 'evil.com');
+
+  const sbiEmbed = analyzeThreatDeterministic('https://onlinesbi.sbi.login.top/', 'URL');
+  assert.equal(sbiEmbed.verdict, 'Potentially Fraudulent');
+  assert.ok(sbiEmbed.breakdown.totalScore >= 85);
+  assert.equal(sbiEmbed.urlIndicators[0].isEmbeddedOfficialSubdomainSpoof, true);
+});
+
+test('detects Levenshtein typosquats, Punycode/mixed-script homographs, and raw IP hosts >= 85', () => {
+  const typosquats = [
+    'https://sbii.co.in/login',
+    'https://paytrn.com/cashback',
+    'https://hdfcbnk.com/kyc',
+  ];
+  for (const url of typosquats) {
+    const res = analyzeThreatDeterministic(url, 'URL');
+    assert.equal(res.verdict, 'Potentially Fraudulent', `Expected ${url} to be Potentially Fraudulent`);
+    assert.ok(res.breakdown.totalScore >= 85, `Expected ${url} >= 85, got ${res.breakdown.totalScore}`);
+    assert.equal(res.urlIndicators[0].isCriticalSpoof, true);
+  }
+
+  // RFC 3492 Bootstring decode check + homograph
+  assert.equal(decodePunycodeDomain('xn--mnchen-3ya.de'), 'münchen.de');
+  const punyRes = analyzeThreatDeterministic('https://xn--sb-6pa.co.in/login', 'URL');
+  assert.equal(punyRes.verdict, 'Potentially Fraudulent');
+  assert.ok(punyRes.breakdown.totalScore >= 85);
+  assert.equal(punyRes.urlIndicators[0].hasPunycodeOrHomoglyph, true);
+
+  // Mixed Cyrillic 'і' (U+0456) in sbi
+  const cyrillicRes = analyzeThreatDeterministic('https://sb\u0456.co.in/login', 'URL');
+  assert.equal(cyrillicRes.verdict, 'Potentially Fraudulent');
+  assert.ok(cyrillicRes.breakdown.totalScore >= 85);
+  assert.equal(cyrillicRes.urlIndicators[0].hasPunycodeOrHomoglyph, true);
+
+  // Raw IPv4 & IPv6 hosts
+  const ipRes = analyzeThreatDeterministic('http://185.10.20.30/login', 'URL');
+  assert.equal(ipRes.verdict, 'Potentially Fraudulent');
+  assert.ok(ipRes.breakdown.totalScore >= 85);
+  assert.equal(ipRes.urlIndicators[0].isIpHost, true);
+
+  const v6Ind = parseUrlIndicator('http://[2001:db8::1]/bank').indicator;
+  assert.equal(v6Ind.isIpHost, true);
+  assert.equal(v6Ind.isCriticalSpoof, true);
+});
+
+test('enforces Hard Veto >= 65 for shorteners and fresh domains (<30d) while keeping official subpaths Safe <= 8', () => {
+  const shortenerRes = analyzeThreatDeterministic('https://bit.ly/free-kyc-update', 'URL');
+  assert.notEqual(shortenerRes.verdict, 'Safe');
+  assert.ok(shortenerRes.breakdown.totalScore >= 65, `Expected >= 65, got ${shortenerRes.breakdown.totalScore}`);
+
+  const freshDomainRes = analyzeThreatDeterministic('Check this portal https://brand-new-portal.com/info', 'Auto', {
+    liveIntel: { domainAgeDays: 5 },
+  });
+  assert.notEqual(freshDomainRes.verdict, 'Safe');
+  assert.ok(freshDomainRes.breakdown.totalScore >= 65, `Expected >= 65, got ${freshDomainRes.breakdown.totalScore}`);
+
+  const safePaths = [
+    'https://uidai.gov.in/en/my-aadhaar',
+    'https://onlinesbi.sbi/login',
+    'https://iitb.ac.in/',
+  ];
+  for (const url of safePaths) {
+    const res = analyzeThreatDeterministic(url, 'URL');
+    assert.equal(res.verdict, 'Safe', `Expected ${url} Safe, got ${res.verdict}`);
+    assert.ok(res.breakdown.totalScore <= 8, `Expected ${url} <= 8, got ${res.breakdown.totalScore}`);
+  }
+});
+
+
 
