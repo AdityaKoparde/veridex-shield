@@ -7,6 +7,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 interface ScamRewindPlayerProps {
   scamId: ScamTaxonomyId;
   language: SupportedLanguage;
+  tone?: 'dark' | 'casefile';
 }
 
 type RewindSteps = [
@@ -174,8 +175,13 @@ const REWIND_SCRIPTS: Record<Exclude<ScamTaxonomyId, 'benign_communication'>, Pa
   },
 };
 
-export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({ scamId, language }) => {
+export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({
+  scamId,
+  language,
+  tone = 'dark',
+}) => {
   const { t } = useLanguage();
+  const isLight = tone === 'casefile';
   const [stageIndex, setStageIndex] = useState<0 | 1 | 2>(0);
   const [isPlaying, setIsPlaying] = useState(true);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -227,15 +233,29 @@ export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({ scamId, lang
   const progressPct = Math.min(100, Math.round((elapsedMs / 10000) * 100));
 
   return (
-    <div className="rounded-xl border border-[#FF2E63]/35 bg-[#19091B]/75 p-4 space-y-3">
+    <div
+      className={
+        isLight
+          ? 'rounded-sm border border-[rgba(16,24,40,0.16)] bg-white p-3.5 sm:p-4 space-y-3 text-[#101828]'
+          : 'rounded-xl border border-[#FF2E63]/35 bg-[#19091B]/75 p-4 space-y-3'
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#FF8AA8]">
+        <div
+          className={`flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider ${
+            isLight ? 'text-[#B3122F]' : 'text-[#FF8AA8]'
+          }`}
+        >
           <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{t('rewind.title')}</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono text-[11px] text-slate-300 tabular-nums mr-1">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            className={`font-mono text-[11px] tabular-nums whitespace-nowrap mr-1 ${
+              isLight ? 'text-[#475467]' : 'text-slate-300'
+            }`}
+          >
             {(elapsedMs / 1000).toFixed(1)}s / 10.0s
           </span>
           <button
@@ -244,7 +264,11 @@ export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({ scamId, lang
               if (elapsedMs >= 10000) handleRestart();
               else setIsPlaying((p) => !p);
             }}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-semibold text-white hover:border-[#00F0FF]/50"
+            className={
+              isLight
+                ? 'inline-flex min-h-[36px] items-center gap-1 rounded-sm border border-[rgba(16,24,40,0.2)] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#101828] hover:border-[#1D5FBF] hover:text-[#1D5FBF] whitespace-nowrap'
+                : 'inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-semibold text-white hover:border-[#00F0FF]/50 whitespace-nowrap'
+            }
           >
             {isPlaying ? <Pause className="w-3 h-3" aria-hidden="true" /> : <Play className="w-3 h-3" aria-hidden="true" />}
             <span>{isPlaying ? t('rewind.pause') : t('rewind.play')}</span>
@@ -253,7 +277,11 @@ export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({ scamId, lang
             type="button"
             onClick={handleRestart}
             aria-label={t('rewind.replay')}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white"
+            className={
+              isLight
+                ? 'inline-flex min-h-[36px] items-center gap-1 rounded-sm border border-[rgba(16,24,40,0.2)] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#344054] hover:border-[#1D5FBF] hover:text-[#101828]'
+                : 'inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white'
+            }
           >
             <RotateCcw className="w-3 h-3" aria-hidden="true" />
           </button>
@@ -261,9 +289,15 @@ export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({ scamId, lang
       </div>
 
       {/* 10s Playback Bar */}
-      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+      <div
+        className={`h-1.5 w-full rounded-full overflow-hidden ${
+          isLight ? 'bg-[rgba(16,24,40,0.1)]' : 'bg-white/10'
+        }`}
+      >
         <div
-          className="h-full rounded-full bg-gradient-to-r from-amber-400 via-[#FF2E63] to-rose-600 transition-all duration-100"
+          className={`h-full rounded-full transition-all duration-100 ${
+            isLight ? 'bg-[#B3122F]' : 'bg-gradient-to-r from-amber-400 via-[#FF2E63] to-rose-600'
+          }`}
           style={{ width: `${progressPct}%` }}
         />
       </div>
@@ -282,24 +316,46 @@ export const ScamRewindPlayer: React.FC<ScamRewindPlayerProps> = ({ scamId, lang
                 setStageIndex(idx as 0 | 1 | 2);
                 setElapsedMs(idx === 0 ? 1000 : idx === 1 ? 4500 : 8500);
               }}
-              className={`text-left rounded-xl border p-3 transition-all ${
-                active
-                  ? 'border-[#FF2E63] bg-[#FF2E63]/18 shadow-[0_0_16px_rgba(255,46,99,0.2)]'
-                  : passed
-                    ? 'border-amber-400/35 bg-amber-950/25 opacity-90'
-                    : 'border-white/10 bg-white/[0.03] opacity-65 hover:opacity-90'
+              className={`text-left border p-3 transition-colors ${
+                isLight
+                  ? active
+                    ? 'rounded-sm border-[#B3122F] bg-[rgba(179,18,47,0.06)]'
+                    : passed
+                      ? 'rounded-sm border-[rgba(138,90,0,0.3)] bg-[rgba(138,90,0,0.05)]'
+                      : 'rounded-sm border-[rgba(16,24,40,0.12)] bg-[#F8FAFC] hover:border-[rgba(16,24,40,0.28)]'
+                  : active
+                    ? 'rounded-xl border-[#FF2E63] bg-[#FF2E63]/18 shadow-[0_0_16px_rgba(255,46,99,0.2)]'
+                    : passed
+                      ? 'rounded-xl border-amber-400/35 bg-amber-950/25 opacity-90'
+                      : 'rounded-xl border-white/10 bg-white/[0.03] opacity-65 hover:opacity-90'
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-[10px] font-mono font-bold uppercase tracking-wider">
-                <span className={active ? 'text-[#FF8AA8]' : 'text-slate-400'}>
+                <span
+                  className={
+                    isLight
+                      ? active
+                        ? 'text-[#B3122F]'
+                        : passed
+                          ? 'text-[#8A5A00]'
+                          : 'text-[#475467]'
+                      : active
+                        ? 'text-[#FF8AA8]'
+                        : 'text-slate-400'
+                  }
+                >
                   {t('rewind.stepPrefix', { n: idx + 1 })}
                 </span>
-                <span className="text-slate-400 tabular-nums">
+                <span className={isLight ? 'text-[#475467] tabular-nums' : 'text-slate-400 tabular-nums'}>
                   {idx === 0 ? '0–3s' : idx === 1 ? '4–6s' : '7–10s'}
                 </span>
               </div>
-              <div className="text-xs font-bold text-white mt-1">{step.label}</div>
-              <p className="text-[11px] text-slate-300 leading-snug mt-1">{step.detail}</p>
+              <div className={`text-xs font-bold mt-1 ${isLight ? 'text-[#101828]' : 'text-white'}`}>
+                {step.label}
+              </div>
+              <p className={`text-[11px] leading-snug mt-1 ${isLight ? 'text-[#344054]' : 'text-slate-300'}`}>
+                {step.detail}
+              </p>
             </button>
           );
         })}

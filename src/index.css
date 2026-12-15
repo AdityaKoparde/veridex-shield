@@ -6,6 +6,43 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+@theme static {
+  /* Examination Bench Typography & Radii (Phase 1 namespace) */
+  --font-vx-sans: "Inter", "Noto Sans Devanagari", "Noto Sans Kannada", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Bengali", system-ui, sans-serif;
+  --font-vx-mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius-vx-control: 8px;
+  --radius-vx-panel: 14px;
+  --radius-vx-casefile: 4px;
+
+  /* Examination Bench Surfaces */
+  --color-vx-obsidian: #05080F;
+  --color-vx-bench: #0B1120;
+  --color-vx-overlay: #111A2E;
+  --color-vx-casefile: #E9EDF3;
+
+  /* Examination Bench Text & Ink */
+  --color-vx-text: #E8EEF7;
+  --color-vx-titanium: #8A94A6;
+  --color-vx-ink: #101828;
+
+  /* Examination Bench Accents & Status Semantics (Dark / Light Casefile) */
+  --color-vx-lens: #7DB2FF;
+  --color-vx-lens-ink: #1D5FBF;
+  --color-vx-safe: #34D399;
+  --color-vx-safe-ink: #0F6B45;
+  --color-vx-suspicious: #FBBF24;
+  --color-vx-suspicious-ink: #8A5A00;
+  --color-vx-fraud: #FB923C;
+  --color-vx-fraud-ink: #A8440A;
+  --color-vx-critical: #F43F5E;
+  --color-vx-critical-ink: #B3122F;
+}
+
+:root {
+  --vx-border-hairline: rgba(148, 163, 184, 0.16);
+  --vx-border-casefile: rgba(16, 24, 40, 0.14);
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -30,6 +67,71 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Examination Bench Material Surfaces (.vx-*) */
+.vx-bench-panel {
+  background: linear-gradient(180deg, rgba(14, 22, 41, 0.96) 0%, var(--color-vx-bench) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: var(--radius-vx-panel);
+  color: var(--color-vx-text);
+  box-shadow:
+    0 10px 28px -12px rgba(2, 6, 18, 0.72),
+    inset 0 1px 0 rgba(232, 238, 247, 0.04);
+}
+
+.vx-glass-lens {
+  background: rgba(17, 26, 46, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: var(--radius-vx-panel);
+  color: var(--color-vx-text);
+  box-shadow:
+    0 14px 34px -14px rgba(2, 6, 18, 0.78),
+    inset 0 1px 0 rgba(232, 238, 247, 0.06);
+}
+
+@supports not ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
+  .vx-glass-lens {
+    background: var(--color-vx-overlay);
+  }
+}
+
+.vx-titanium-metal {
+  background: linear-gradient(135deg, #172136 0%, #0E1627 48%, #162035 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: var(--radius-vx-control);
+  color: var(--color-vx-text);
+  box-shadow:
+    inset 0 1px 0 rgba(232, 238, 247, 0.08),
+    inset 0 -1px 0 rgba(5, 8, 15, 0.5),
+    0 2px 6px -2px rgba(2, 6, 18, 0.65);
+}
+
+.vx-casefile-sheet {
+  background: linear-gradient(180deg, #F1F4F8 0%, var(--color-vx-casefile) 100%);
+  border: 1px solid rgba(16, 24, 40, 0.14);
+  border-radius: var(--radius-vx-casefile);
+  color: var(--color-vx-ink);
+  box-shadow:
+    0 12px 32px -12px rgba(2, 6, 18, 0.65),
+    0 1px 2px rgba(16, 24, 40, 0.08);
+}
+
+/* 7-Script Indic Typography & Legibility Guard */
+:is([lang="kn"], [lang="hi"], [lang="ta"], [lang="te"], [lang="mr"], [lang="bn"]) {
+  font-family: var(--font-vx-sans);
+  line-height: 1.65;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+:is([lang="kn"], [lang="hi"], [lang="ta"], [lang="te"], [lang="mr"], [lang="bn"])
+  :where(h1, h2, h3, h4, h5, h6, p, span, a, button, label, li, td, th, div, input, textarea, select) {
+  line-height: 1.65;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .hud-card {
@@ -72,6 +174,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

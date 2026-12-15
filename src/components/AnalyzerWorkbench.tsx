@@ -3,26 +3,16 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Download,
-  Dna,
   ExternalLink,
-  FileText,
-  ImageDown,
-  KeyRound,
   Loader2,
-  MessageCircle,
   PhoneCall,
-  Printer,
   ScanSearch,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Upload,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { SAMPLE_PRESETS, LANGUAGE_LABELS, type SupportedLanguage } from '../data/veridexData';
@@ -65,10 +55,20 @@ import {
   getVerifyUrl,
   signVerdictOnServer,
 } from '../utils/verdictVerification';
+import { CaseFileForensicSections } from './CaseFileForensicSections';
+import { buildCaseFilePdfPayload } from './forensicEvidenceModel';
 import { ForensicPrintModal, type ForensicDossierPrintData } from './ForensicPrintModal';
-import { LinkXRayCard } from './LinkXRayCard';
+import { LiveThreatPulseWidget } from './LiveThreatPulseWidget';
 import { SampleAuditAndSolutions } from './SampleAuditAndSolutions';
-import { ScamRewindPlayer } from './ScamRewindPlayer';
+import { ScanProgressBench } from './ScanProgressBench';
+import {
+  BrushedTitaniumShieldSvg,
+  ShieldHeroFrame,
+  useDesktopWebglEligibility,
+} from './ShieldHeroFrame';
+import { VerdictCaseFileCard } from './VerdictCaseFileCard';
+
+const LazyExaminationShield = React.lazy(() => import('./ExaminationShield'));
 
 export interface ThreatEngineStatusItem {
   id: string;
@@ -123,6 +123,16 @@ export interface AnalyzedScanEntry {
   upiParsed?: ParsedUpiUri | null;
   mediaMetadata?: MediaMetadataSummary | null;
   cacheHit?: boolean;
+  scanCount?: number;
+  threatFeedMatches?: Array<{
+    indicatorHash: string;
+    indicatorType: string;
+    domainOrUrl: string;
+    sourceFeed: string;
+    threatTag: string;
+    hitCount: number;
+    isLiveGlobalFeed: boolean;
+  }>;
   scamDnaCount?: number;
   signatureB64u?: string;
   keyFingerprint?: string;
@@ -143,6 +153,7 @@ interface AnalyzerWorkbenchProps {
   sharedInitialInput?: string;
   onConsumeSharedInput?: () => void;
   onOpenVerifyLedger?: (ledgerId: string) => void;
+  threatEngines?: ThreatEngineStatusItem[];
 }
 
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
@@ -160,105 +171,7 @@ const HERO_DEMO_CHIPS: Array<{
 const DEEPFAKE_WARNING_TEMPLATE =
   'URGENT SAFETY ALERT: Fraudsters have used AI tools to create fake/morphed images/videos using my identity to blackmail me. Do NOT open, believe, reply to, or forward any suspicious messages or links sent in my name, and please block/report the sender immediately.';
 
-function HighlightedContent({
-  text,
-  spans,
-}: {
-  text: string;
-  spans: DeterministicAnalysisResult['highlightedPhrases'];
-}) {
-  if (!spans.length) {
-    return (
-      <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
-        {text}
-      </p>
-    );
-  }
 
-  const nodes: React.ReactNode[] = [];
-  let cursor = 0;
-  spans.forEach((span, idx) => {
-    if (span.start < cursor) return;
-    if (span.start > cursor) {
-      nodes.push(<span key={`t-${idx}`}>{text.slice(cursor, span.start)}</span>);
-    }
-    nodes.push(
-      <mark
-        key={`m-${idx}`}
-        title={`${span.category} (+${span.weight})`}
-        className="rounded bg-[#FF2E63]/20 px-1 py-0.5 font-medium text-[#FF8AA8] border-b border-[#FF2E63]/70"
-      >
-        {text.slice(span.start, span.end)}
-      </mark>
-    );
-    cursor = span.end;
-  });
-  if (cursor < text.length) {
-    nodes.push(<span key="tail">{text.slice(cursor)}</span>);
-  }
-
-  return (
-    <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
-      {nodes}
-    </p>
-  );
-}
-
-function RiskGauge({
-  score,
-  verdict,
-  outOf100Label,
-}: {
-  score: number;
-  verdict: ThreatVerdict;
-  outOf100Label: string;
-}) {
-  const radius = 42;
-  const circumference = 2 * Math.PI * radius;
-  const clamped = Math.max(0, Math.min(100, score));
-  const dashOffset = circumference - (clamped / 100) * circumference;
-  const strokeColor =
-    verdict === 'Potentially Fraudulent'
-      ? '#FF2E63'
-      : verdict === 'Suspicious'
-        ? '#F59E0B'
-        : '#00F0FF';
-
-  return (
-    <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
-      <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100" aria-hidden="true">
-        <circle
-          cx="50"
-          cy="50"
-          r={radius}
-          fill="none"
-          stroke="rgba(148, 163, 184, 0.16)"
-          strokeWidth="8"
-        />
-        <circle
-          cx="50"
-          cy="50"
-          r={radius}
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth="8"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
-          style={{ transition: 'stroke-dashoffset 0.5s ease' }}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="font-mono text-2xl font-bold text-white tabular-nums leading-none">
-          {clamped}
-        </span>
-        <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400 mt-1">
-          {outOf100Label}
-        </span>
-      </div>
-    </div>
-  );
-}
 
 export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   radarIndicators,
@@ -273,8 +186,10 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   sharedInitialInput,
   onConsumeSharedInput,
   onOpenVerifyLedger,
+  threatEngines = [],
 }) => {
   const { t, tVerdict } = useLanguage();
+  const canMountWebglShield = useDesktopWebglEligibility();
   const [channel, setChannel] = useState<AnalysisChannel>('Auto');
   const [inputText, setInputText] = useState<string>('');
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
@@ -293,16 +208,13 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   const [scanElapsedMs, setScanElapsedMs] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeResult, setActiveResult] = useState<AnalyzedScanEntry | null>(null);
-  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
-  const [showJsonSchema, setShowJsonSchema] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const [copiedSha, setCopiedSha] = useState(false);
-  const [copiedJson, setCopiedJson] = useState(false);
   const [copiedDeepfakeAlert, setCopiedDeepfakeAlert] = useState(false);
   const [copiedChainBreaker, setCopiedChainBreaker] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [sharedNotice, setSharedNotice] = useState(false);
+  const [pulseRefreshTick, setPulseRefreshTick] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -515,107 +427,15 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         deterministic.breakdown.textScore === 0 &&
         deterministic.reasonsDetected.length === 0;
 
-      // Fast Cross-Phone Shared Deterministic Cache Check (~0.05s)
-      const cachedVerdict = await getCachedVerdictFirestore(computedHash);
-      if (cachedVerdict) {
-        const cachedScamId =
-          cachedVerdict.scamCategory in RESOLUTION_BLUEPRINTS
-            ? (cachedVerdict.scamCategory as ScamTaxonomyId)
-            : deterministic.scamId;
-        const cachedBlueprint = RESOLUTION_BLUEPRINTS[cachedScamId] || deterministic.resolutionBlueprint;
-        const cachedAnalysis: DeterministicAnalysisResult = {
-          ...deterministic,
-          channelDetected: cachedVerdict.channelDetected,
-          verdict: cachedVerdict.verdict,
-          scamId: cachedScamId,
-          scamLabel: cachedVerdict.scamLabel || cachedBlueprint.title,
-          breakdown: {
-            textScore: cachedVerdict.textScore,
-            urlScore: cachedVerdict.urlScore,
-            behaviorScore: cachedVerdict.behaviorScore,
-            totalScore: cachedVerdict.riskScore,
-          },
-          reasonsDetected:
-            cachedVerdict.reasons.length > 0 ? cachedVerdict.reasons : deterministic.reasonsDetected,
-          resolutionBlueprint: cachedBlueprint,
-        };
-        const cachedDiagnostics: ExternalDiagnostics = {
-          scamRadarCacheHit: true,
-          scamRadarMatches: deterministic.radarMatches,
-          safeBrowsingStatus: 'Verified via shared deterministic verdict ledger',
-          virusTotalStatus: 'Verified via shared deterministic verdict ledger',
-          whoisStatus: 'Verified via shared deterministic verdict ledger',
-          hiveAiStatus: 'Verified via shared deterministic verdict ledger',
-          realityDefenderStatus: 'Verified via shared deterministic verdict ledger',
-        };
-        const cachedSubsystems = buildSubsystemConfidenceMatrix({
-          analysis: cachedAnalysis,
-          hasMediaAttached: Boolean(uploadedMediaBase64 || activeFileName),
-          mediaMime: uploadedMediaMime,
-          diagnostics: cachedDiagnostics,
-          aiStatusNote: cachedVerdict.aiStatusNote || 'Shared Deterministic Verdict Cache Hit (~0.05s)',
-        });
-        const cachedEntry: AnalyzedScanEntry = {
-          id: scanId,
-          ledgerId: cachedVerdict.ledgerId || ledgerId,
-          channel: cachedVerdict.channelDetected,
-          inputPreview: textToAnalyze.slice(0, 1200) || `File: ${activeFileName}`,
-          verdict: cachedVerdict.verdict,
-          riskScore: cachedVerdict.riskScore,
-          scamCategory: cachedVerdict.scamCategory,
-          sha256: computedHash,
-          rawFileSha256: activeRawFileSha || undefined,
-          reasons: cachedAnalysis.reasonsDetected.map(sanitizeSubsystemText),
-          feedbackStatus: 'unreviewed',
-          groundTruth: '',
-          adminNote: '',
-          devicePlatform: 'web',
-          createdAt,
-          istTimestamp,
-          fileName: activeFileName || undefined,
-          fileSizeBytes: activeFileSize,
-          analysis: cachedAnalysis,
-          aiStatusNote:
-            cachedVerdict.aiStatusNote || 'Matched shared cross-device deterministic verdict cache.',
-          safeBrowsingStatus: cachedDiagnostics.safeBrowsingStatus,
-          aiSummary: cachedVerdict.language === language ? cachedVerdict.aiSummary : undefined,
-          diagnostics: cachedDiagnostics,
-          subsystems: cachedSubsystems,
-          apkInspection: activeApkInspection,
-          upiParsed,
-          mediaMetadata: activeMediaMeta,
-          cacheHit: true,
-        };
-
-        void fetch('/api/traffic/hit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ verdict: cachedVerdict.verdict }),
-          keepalive: true,
-        }).catch(() => {});
-        trackScanEvent({
-          verdict: cachedEntry.verdict,
-          channel: cachedEntry.channel,
-          cached: true,
-        });
-
-        setScanStage(4);
-        setActiveResult(cachedEntry);
-        attachCryptographicSignatureAndQr(cachedEntry, true);
-        onScanComplete(cachedEntry);
-        setScanDurationMs(Math.max(40, Math.round(performance.now() - startedAt)));
-        setScanPhase('complete');
-        setTimeout(() => {
-          resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 40);
-        return;
-      }
-
+      // Server /api/scan handles 12h Turso SHA-256 cache (<50ms) + scanCount + live global feeds.
+      // Firestore cache remains available seamlessly if offline.
       let aiStatusNote = 'Neural Semantic Triage active · Verifying domain & sandbox telemetry...';
       let safeBrowsingStatus = 'Inspecting web links & redirects...';
       let aiSummary: string | undefined;
       let detectedLanguage: string | undefined;
       let cacheHitFlag = false;
+      let scanCountFlag: number | undefined;
+      let threatFeedMatchesList: AnalyzedScanEntry['threatFeedMatches'] = undefined;
       let scamDnaCount: number | undefined;
       let finalResult = deterministic;
       let diagnostics: ExternalDiagnostics = {
@@ -688,6 +508,11 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             fileName: activeFileName || undefined,
             fileSha256: activeRawFileSha || fileSha256 || undefined,
             cacheSha256: computedHash,
+            apkPackageName:
+              (activeApkInspection?.summary?.match(/\bcom\.[a-z0-9_]+(?:\.[a-z0-9_]+)+\b/i)?.[0] ||
+                textToAnalyze.match(/\bcom\.[a-z0-9_]+(?:\.[a-z0-9_]+)+\b/i)?.[0]) ||
+              undefined,
+            apkCertSha256: undefined,
             language,
             uiLanguage: language,
           }),
@@ -696,7 +521,9 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
           const data = (await resp.json()) as {
             scamRadarCacheHit?: boolean;
             cacheHit?: boolean;
+            scanCount?: number;
             scamRadarMatches?: string[];
+            threatFeedMatches?: AnalyzedScanEntry['threatFeedMatches'];
             aiStatus: string;
             aiStatusNote: string;
             safeBrowsing?: { flaggedUrls?: string[]; status?: string };
@@ -752,6 +579,12 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
           };
 
           cacheHitFlag = Boolean(data.cacheHit || data.scamRadarCacheHit);
+          if (typeof data.scanCount === 'number' && data.scanCount >= 1) {
+            scanCountFlag = data.scanCount;
+          }
+          if (Array.isArray(data.threatFeedMatches) && data.threatFeedMatches.length > 0) {
+            threatFeedMatchesList = data.threatFeedMatches;
+          }
           if (typeof data.scamDna?.count === 'number') {
             scamDnaCount = data.scamDna.count;
           }
@@ -792,6 +625,22 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             if (!finalResult.reasonsDetected.some((r) => r.includes(data.scamRadarMatches![0]))) {
               extraReasons.push(msg);
             }
+          }
+
+          const liveFeedMatches = (data.threatFeedMatches || []).filter((m) => m.isLiveGlobalFeed);
+          if (liveFeedMatches.length > 0 && !isCleanAllowlisted) {
+            boostedUrlScore = 35;
+            boostedBehaviorScore = 25;
+            boostedTotal = Math.max(boostedTotal, 92);
+            nextVerdict = 'Potentially Fraudulent';
+            const sources = Array.from(new Set(liveFeedMatches.map((m) => m.sourceFeed))).join(', ');
+            const sampleArtifacts = liveFeedMatches
+              .map((m) => m.domainOrUrl)
+              .slice(0, 2)
+              .join(', ');
+            extraReasons.push(
+              `Matched active malware/phishing indicator in live global threat feed (${sources}): ${sampleArtifacts}.`
+            );
           }
 
           if (data.safeBrowsing?.flaggedUrls?.length) {
@@ -997,7 +846,33 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
           aiStatusNote = `Live sandbox returned HTTP ${resp.status}; deterministic rules completed triage.`;
         }
       } catch {
-        aiStatusNote = 'Offline deterministic rules engine completed triage.';
+        const offlineCached = await getCachedVerdictFirestore(computedHash).catch(() => null);
+        if (offlineCached) {
+          cacheHitFlag = true;
+          aiStatusNote = offlineCached.aiStatusNote || 'Matched offline shared deterministic verdict ledger.';
+          const offScamId =
+            offlineCached.scamCategory in RESOLUTION_BLUEPRINTS
+              ? (offlineCached.scamCategory as ScamTaxonomyId)
+              : finalResult.scamId;
+          finalResult = {
+            ...finalResult,
+            verdict: offlineCached.verdict,
+            scamId: offScamId,
+            scamLabel: offlineCached.scamLabel || finalResult.scamLabel,
+            breakdown: {
+              textScore: offlineCached.textScore,
+              urlScore: offlineCached.urlScore,
+              behaviorScore: offlineCached.behaviorScore,
+              totalScore: offlineCached.riskScore,
+            },
+            reasonsDetected: offlineCached.reasons.length > 0 ? offlineCached.reasons : finalResult.reasonsDetected,
+          };
+          if (offlineCached.language === language && offlineCached.aiSummary) {
+            aiSummary = offlineCached.aiSummary;
+          }
+        } else {
+          aiStatusNote = 'Offline deterministic rules engine completed triage.';
+        }
       }
 
       setScanStage(4);
@@ -1039,6 +914,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         upiParsed,
         mediaMetadata: activeMediaMeta,
         cacheHit: cacheHitFlag,
+        scanCount: scanCountFlag,
+        threatFeedMatches: threatFeedMatchesList,
         scamDnaCount,
       };
 
@@ -1068,7 +945,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       setActiveResult(entry);
       attachCryptographicSignatureAndQr(entry, typeof scamDnaCount !== 'number');
       onScanComplete(entry);
-      setScanDurationMs(Math.max(120, Math.round(performance.now() - startedAt)));
+      setPulseRefreshTick((v) => v + 1);
+      setScanDurationMs(Math.max(15, Math.round(performance.now() - startedAt)));
       setScanPhase('complete');
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1125,6 +1003,40 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     link.href = pngData;
     link.download = `Veridex-Alert-${activeResult.ledgerId}.png`;
     link.click();
+  };
+
+  const handleDownloadActivePdf = () => {
+    if (!activeResult) return;
+    generateForensicPdf(buildCaseFilePdfPayload(activeResult, localizedSummary, uploadedFileName));
+  };
+
+  const handleNewCheck = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+    setActiveResult(null);
+    setInputText('');
+    setUploadedFileName('');
+    setUploadedFileSize(undefined);
+    setUploadedMediaBase64('');
+    setUploadedMediaMime('');
+    setFileSha256('');
+    setRawFileSha256('');
+    setApkInspection(null);
+    setMediaMetadata(null);
+    setErrorMsg('');
+    setScanPhase('idle');
+    setScanStage(1);
+    setScanDurationMs(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    const inputEl = document.getElementById('veridex-input');
+    if (inputEl) {
+      inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inputEl.focus();
+    }
   };
 
   const buildTapActionCards = (entry: AnalyzedScanEntry) => {
@@ -1257,7 +1169,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         instruction: t('scanner.cardSafeDesc'),
         ctaLabel: t('scanner.cardSafeCta'),
         kind: 'fn',
-        onClick: () => setShowTechnicalDetails(true),
+        onClick: () => setPrintModalOpen(true),
         accent: 'cyan',
       });
     }
@@ -1284,117 +1196,101 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
 
   return (
     <div className="space-y-8">
-      {/* Centered Hero Scanner Card (Zero Wall-of-Text) */}
-      <section className="max-w-4xl mx-auto pt-2 sm:pt-4 space-y-3">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={handleDrop}
-          className={`hud-card-elevated rounded-2xl p-5 sm:p-8 space-y-5 transition-all ${
-            isDragging ? 'border-[#00F0FF] shadow-[0_0_28px_rgba(0,240,255,0.2)]' : ''
-          }`}
-        >
-          <div className="text-center space-y-2 max-w-2xl mx-auto">
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-              {t('scanner.heroTitle')}
-            </h1>
-          </div>
-
-          {/* Unified Smart Input Box */}
-          <div className="space-y-3">
-            {sharedNotice && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#00F0FF]/40 bg-[#00F0FF]/10 px-3.5 py-2 text-xs text-[#00F0FF]">
-                <span>{t('scanner.waShareReady')}</span>
-                <button
-                  type="button"
-                  onClick={() => setSharedNotice(false)}
-                  aria-label="Dismiss shared text notice"
-                  className="rounded p-0.5 hover:bg-white/10"
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+      {/* Examination Bench Hero: 65% Multi-Modal Workbench / 35% Shield Mount (>= 1200px) */}
+      <section className="max-w-[1200px] mx-auto pt-1 sm:pt-3">
+        <div className="grid grid-cols-1 min-[1200px]:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-4 sm:gap-6 items-stretch">
+          {/* Left Column (65%): Multi-Modal Examination Bench */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            className={`vx-bench-panel rounded-2xl p-4 sm:p-6 min-[1200px]:p-7 flex flex-col justify-between space-y-4 transition-colors duration-150 min-w-0 ${
+              isDragging ? 'border-[#7DB2FF] bg-[#111A2E]' : ''
+            }`}
+          >
+            <div className="space-y-4 min-w-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1.5 min-w-0">
+                  <h1 className="text-[22px] sm:text-2xl min-[1200px]:text-[28px] font-semibold tracking-[-0.02em] leading-[1.24] text-[#E8EEF7] text-balance">
+                    {t('scanner.heroTitle')}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-[#8A94A6] leading-relaxed">
+                    {t('p3d.subtitle')}
+                  </p>
+                </div>
+                <div className="min-[1200px]:hidden shrink-0 rounded-xl border border-[rgba(148,163,184,0.16)] bg-[#05080F] p-1">
+                  <BrushedTitaniumShieldSvg
+                    className="h-11 w-11"
+                    isAnalyzing={isAnalyzing}
+                    scanPhase={scanPhase}
+                    scanStage={scanStage}
+                    threatEngines={threatEngines}
+                    activeVerdict={activeResult?.verdict}
+                    activeRiskScore={activeResult?.riskScore}
+                    activeUrgency={activeResult?.analysis.resolutionBlueprint.urgency_level ?? null}
+                  />
+                </div>
               </div>
-            )}
-            <div className="relative">
-              <textarea
-                id="veridex-input"
-                rows={4}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder={t('scanner.placeholder')}
-                className="w-full rounded-xl hud-input px-4 py-3.5 text-sm text-slate-100 placeholder:text-slate-500 resize-y"
-              />
-            </div>
 
-            {/* Drag & Drop / File Attachment Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-white/15 bg-[#060B19]/60 px-4 py-2.5">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-[#00F0FF] transition-colors text-left"
-              >
-                <Upload className="w-4 h-4 text-[#00F0FF] shrink-0" aria-hidden="true" />
-                <span>
-                  {uploadedFileName
-                    ? t('scanner.attachedFile', { name: uploadedFileName })
-                    : t('scanner.attachDefault')}
-                </span>
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,audio/*,video/*,.apk"
-                onChange={handleFileUpload}
-                className="sr-only"
-              />
-              {uploadedFileName && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUploadedFileName('');
-                    setUploadedFileSize(undefined);
-                    setUploadedMediaBase64('');
-                    setUploadedMediaMime('');
-                    setFileSha256('');
-                    setRawFileSha256('');
-                    setApkInspection(null);
-                    setMediaMetadata(null);
-                    setChannel('Auto');
-                  }}
-                  className="inline-flex min-h-[36px] items-center gap-1 text-xs text-slate-400 hover:text-[#FF2E63]"
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('scanner.remove')}</span>
-                </button>
+              {sharedNotice && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[rgba(125,178,255,0.4)] bg-[#111A2E] px-3.5 py-2 text-xs text-[#7DB2FF]">
+                  <span>{t('scanner.waShareReady')}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSharedNotice(false)}
+                    aria-label="Dismiss shared text notice"
+                    className="rounded p-0.5 hover:bg-white/10"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               )}
-            </div>
 
-            {errorMsg && (
-              <p role="alert" className="text-xs font-medium text-[#FF8AA8]">
-                {errorMsg}
-              </p>
-            )}
+              {/* Unified Multi-Modal Input Box */}
+              <div className="space-y-3 min-w-0">
+                <div className="relative">
+                  <label htmlFor="veridex-input" className="sr-only">
+                    {t('scanner.heroTitle')}
+                  </label>
+                  <textarea
+                    id="veridex-input"
+                    rows={3}
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder={t('scanner.placeholder')}
+                    className="w-full min-h-[88px] sm:min-h-[112px] rounded-xl border border-[rgba(148,163,184,0.16)] bg-[#05080F] px-3.5 py-3 text-sm text-[#E8EEF7] placeholder:text-[#8A94A6]/75 focus:border-[#7DB2FF] focus:outline-none focus:ring-2 focus:ring-[#7DB2FF]/20 transition-colors resize-y"
+                  />
+                </div>
 
-            {/* 4 Compact One-Click Demo Chips + Bold Primary CTA */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-400 mr-1">{t('scanner.testExample')}</span>
-                {HERO_DEMO_CHIPS.map(({ id, key }) => {
-                  const preset = SAMPLE_PRESETS.find((p) => p.id === id);
-                  if (!preset) return null;
-                  return (
+                {/* Drag & Drop / File Attachment Bar */}
+                <div className="flex items-center justify-between gap-2.5 rounded-xl border border-dashed border-[rgba(148,163,184,0.24)] bg-[#05080F]/75 hover:border-[rgba(125,178,255,0.45)] px-3.5 py-2 transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-[36px] min-w-0 flex-1 items-center gap-2 text-xs font-medium text-[#E8EEF7]/90 hover:text-[#7DB2FF] transition-colors text-left"
+                  >
+                    <Upload className="w-4 h-4 text-[#7DB2FF] shrink-0" aria-hidden="true" />
+                    <span className="truncate sm:whitespace-normal">
+                      {uploadedFileName
+                        ? t('scanner.attachedFile', { name: uploadedFileName })
+                        : t('scanner.attachDefault')}
+                    </span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,audio/*,video/*,.apk"
+                    onChange={handleFileUpload}
+                    className="sr-only"
+                  />
+                  {uploadedFileName && (
                     <button
-                      key={id}
                       type="button"
-                      disabled={isAnalyzing}
                       onClick={() => {
-                        const demoFile = preset.channel === 'Media / APK' ? 'Airtel_Gift.apk' : '';
-                        setChannel(preset.channel);
-                        setInputText(preset.content);
-                        setUploadedFileName(demoFile);
+                        setUploadedFileName('');
                         setUploadedFileSize(undefined);
                         setUploadedMediaBase64('');
                         setUploadedMediaMime('');
@@ -1402,24 +1298,105 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                         setRawFileSha256('');
                         setApkInspection(null);
                         setMediaMetadata(null);
-                        handleAnalyze(preset.content, preset.channel, demoFile);
+                        setChannel('Auto');
                       }}
-                      className="rounded-full border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-[#00F0FF]/50 hover:text-[#00F0FF] disabled:opacity-50 transition-colors whitespace-nowrap"
+                      className="inline-flex min-h-[36px] shrink-0 items-center gap-1 text-xs text-[#8A94A6] hover:text-[#F43F5E]"
                     >
-                      {t(key)}
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('scanner.remove')}</span>
                     </button>
-                  );
-                })}
-              </div>
+                  )}
+                </div>
 
+                {errorMsg && (
+                  <p role="alert" className="text-xs font-medium text-[#F43F5E]">
+                    {errorMsg}
+                  </p>
+                )}
+
+                {/* Preset Chips (Horizontal Scroll < 640px, single clean row >= 640px) */}
+                <div className="flex items-center gap-1.5 min-w-0 max-w-full overflow-x-auto no-scrollbar pb-0.5 sm:flex-wrap sm:overflow-visible">
+                  <span className="text-[11px] font-medium text-[#8A94A6] mr-1 whitespace-nowrap shrink-0">
+                    {t('scanner.testExample')}
+                  </span>
+                  {HERO_DEMO_CHIPS.map(({ id, key }) => {
+                    const preset = SAMPLE_PRESETS.find((p) => p.id === id);
+                    if (!preset) return null;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() => {
+                          const demoFile = preset.channel === 'Media / APK' ? 'Airtel_Gift.apk' : '';
+                          setChannel(preset.channel);
+                          setInputText(preset.content);
+                          setUploadedFileName(demoFile);
+                          setUploadedFileSize(undefined);
+                          setUploadedMediaBase64('');
+                          setUploadedMediaMime('');
+                          setFileSha256('');
+                          setRawFileSha256('');
+                          setApkInspection(null);
+                          setMediaMetadata(null);
+                          handleAnalyze(preset.content, preset.channel, demoFile);
+                        }}
+                        className="shrink-0 whitespace-nowrap rounded-lg border border-[rgba(148,163,184,0.16)] bg-[#111A2E]/75 px-3 py-1.5 min-h-[36px] text-xs font-medium text-[#E8EEF7]/90 hover:border-[rgba(125,178,255,0.5)] hover:text-[#7DB2FF] disabled:opacity-50 transition-colors duration-150"
+                      >
+                        {t(key)}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Primary CTA (Mobile full-width above trust line; Desktop anchored right beside trust line) */}
+                <div className="sm:hidden">
+                  <button
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={() => handleAnalyze()}
+                    className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold transition-colors duration-150 whitespace-nowrap ${
+                      isAnalyzing
+                        ? 'bg-[#7DB2FF]/80 text-[#05080F] cursor-wait'
+                        : 'bg-[#7DB2FF] text-[#05080F] hover:bg-[#93C0FF]'
+                    }`}
+                  >
+                    {isAnalyzing ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ScanSearch className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>{isAnalyzing ? t('scanner.checking') : t('scanner.checkNow')}</span>
+                  </button>
+                </div>
+
+                {/* Real 8-Engine Scan Progress Indicator (Stage 1-4) */}
+                <ScanProgressBench
+                  language={language}
+                  isAnalyzing={isAnalyzing}
+                  scanPhase={scanPhase}
+                  scanStage={scanStage}
+                  scanElapsedMs={scanElapsedMs}
+                  scanDurationMs={scanDurationMs}
+                  activeVerdict={activeResult?.verdict}
+                  activeLedgerId={activeResult?.ledgerId}
+                />
+              </div>
+            </div>
+
+            {/* Footer Action Row: Truthful 1-Line Privacy Note + Desktop Primary CTA */}
+            <div className="border-t border-[rgba(148,163,184,0.12)] pt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-[#8A94A6] leading-relaxed">
+                {t('scanner.trustLine')}
+              </p>
               <button
                 type="button"
                 disabled={isAnalyzing}
                 onClick={() => handleAnalyze()}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                className={`hidden sm:inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
                   isAnalyzing
-                    ? 'bg-[#00F0FF]/85 text-[#060B19] ring-2 ring-[#00F0FF]/50 shadow-[0_0_24px_rgba(0,240,255,0.4)] cursor-wait'
-                    : 'bg-[#00F0FF] text-[#060B19] hover:bg-[#47f4ff] shadow-[0_0_20px_rgba(0,240,255,0.22)]'
+                    ? 'bg-[#7DB2FF]/80 text-[#05080F] cursor-wait'
+                    : 'bg-[#7DB2FF] text-[#05080F] hover:bg-[#93C0FF]'
                 }`}
               >
                 {isAnalyzing ? (
@@ -1430,132 +1407,57 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 <span>{isAnalyzing ? t('scanner.checking') : t('scanner.checkNow')}</span>
               </button>
             </div>
-
-            {/* Immediate In-Card 4-Stage Forensic Stepper (Always visible above mobile fold) */}
-            {isAnalyzing ? (
-              <div
-                role="status"
-                aria-live="polite"
-                className="rounded-xl border border-[#00F0FF]/40 bg-[#061328]/90 px-3.5 py-2.5 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="inline-flex items-center gap-2 font-semibold text-[#00F0FF]">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                    <span>
-                      {scanStage === 1
-                        ? t('scanner.stage1Title')
-                        : scanStage === 2
-                          ? t('scanner.stage2Title')
-                          : scanStage === 3
-                            ? t('scanner.stage3Title')
-                            : t('scanner.stage4Title')}
-                    </span>
-                  </span>
-                  <span className="font-mono text-[11px] font-bold text-[#00F0FF] tabular-nums shrink-0">
-                    {(scanElapsedMs / 1000).toFixed(1)}s
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                  <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#00F0FF]/20 via-[#00F0FF] to-emerald-400 animate-scan-sweep" />
-                </div>
-              </div>
-            ) : scanPhase === 'complete' && activeResult ? (
-              <div
-                role="status"
-                aria-live="polite"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/12 px-3.5 py-2 text-xs"
-              >
-                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    {t('scanner.checkFinished')}
-                    {scanDurationMs ? ` ${t('scanner.inSeconds', { sec: (scanDurationMs / 1000).toFixed(1) })}` : ''}
-                  </span>
-                </span>
-                <span className="font-mono text-[11px] font-semibold text-emerald-200">
-                  {activeResult.ledgerId} · {tVerdict(activeResult.verdict).toUpperCase()}
-                </span>
-              </div>
-            ) : null}
           </div>
+
+          {/* Right Column (35%): Procedural 8-Segment Titanium Shield (>= 1200px) / Instant SVG Fallback */}
+          <ShieldHeroFrame
+            isAnalyzing={isAnalyzing}
+            scanPhase={scanPhase}
+            scanStage={scanStage}
+            threatEngines={threatEngines}
+            activeVerdict={activeResult?.verdict}
+            activeRiskScore={activeResult?.riskScore}
+            activeUrgency={activeResult?.analysis.resolutionBlueprint.urgency_level ?? null}
+            activeLedgerId={activeResult?.ledgerId}
+          >
+            {canMountWebglShield ? (
+              <React.Suspense
+                fallback={
+                  <BrushedTitaniumShieldSvg
+                    isAnalyzing={isAnalyzing}
+                    scanPhase={scanPhase}
+                    scanStage={scanStage}
+                    threatEngines={threatEngines}
+                    activeVerdict={activeResult?.verdict}
+                    activeRiskScore={activeResult?.riskScore}
+                    activeUrgency={activeResult?.analysis.resolutionBlueprint.urgency_level ?? null}
+                  />
+                }
+              >
+                <LazyExaminationShield
+                  isAnalyzing={isAnalyzing}
+                  scanPhase={scanPhase}
+                  scanStage={scanStage}
+                  threatEngines={threatEngines}
+                  activeVerdict={activeResult?.verdict}
+                  activeRiskScore={activeResult?.riskScore}
+                  activeUrgency={activeResult?.analysis.resolutionBlueprint.urgency_level ?? null}
+                />
+              </React.Suspense>
+            ) : (
+              <BrushedTitaniumShieldSvg
+                isAnalyzing={isAnalyzing}
+                scanPhase={scanPhase}
+                scanStage={scanStage}
+                threatEngines={threatEngines}
+                activeVerdict={activeResult?.verdict}
+                activeRiskScore={activeResult?.riskScore}
+                activeUrgency={activeResult?.analysis.resolutionBlueprint.urgency_level ?? null}
+              />
+            )}
+          </ShieldHeroFrame>
         </div>
-
-        {/* Subtle Single Trust Line */}
-        <p className="text-center text-xs text-slate-400">
-          {t('scanner.trustLine')}
-        </p>
       </section>
-
-      {/* Detailed 4-Stage Real-Time Forensic Progress Stepper */}
-      {isAnalyzing && (
-        <section
-          aria-label="Real-Time Forensic Scan Pipeline"
-          className="max-w-5xl mx-auto hud-card-elevated rounded-2xl p-4 sm:p-5 border border-[#00F0FF]/45 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <Loader2 className="w-5 h-5 text-[#00F0FF] animate-spin shrink-0" aria-hidden="true" />
-              <div>
-                <div className="text-sm font-bold text-white">{t('scanner.runningTitle')}</div>
-                <div className="text-xs text-slate-300">
-                  {scanStage === 1
-                    ? t('scanner.stage1Title')
-                    : scanStage === 2
-                      ? t('scanner.stage2Title')
-                      : scanStage === 3
-                        ? t('scanner.stage3Title')
-                        : t('scanner.stage4Title')}
-                </div>
-              </div>
-            </div>
-            <span className="rounded-full border border-[#00F0FF]/40 bg-[#00F0FF]/12 px-3 py-1 text-[11px] font-mono font-semibold text-[#00F0FF] tabular-nums animate-pulse">
-              STAGE {scanStage}/4 · {(scanElapsedMs / 1000).toFixed(1)}s
-            </span>
-          </div>
-
-          <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#00F0FF] to-emerald-400 transition-all duration-300"
-              style={{ width: `${scanStage * 25}%` }}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
-            {(
-              [
-                { stage: 1, label: t('scanner.stage1Title') },
-                { stage: 2, label: t('scanner.stage2Title') },
-                { stage: 3, label: t('scanner.stage3Title') },
-                { stage: 4, label: t('scanner.stage4Title') },
-              ] as const
-            ).map((stepItem) => {
-              const done = scanStage > stepItem.stage;
-              const active = scanStage === stepItem.stage;
-              return (
-                <div
-                  key={stepItem.stage}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 font-medium transition-colors ${
-                    done
-                      ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
-                      : active
-                        ? 'border-[#00F0FF]/45 bg-[#00F0FF]/12 text-[#00F0FF]'
-                        : 'border-white/10 bg-white/[0.03] text-slate-400'
-                  }`}
-                >
-                  {done ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-                  ) : active ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#00F0FF]" aria-hidden="true" />
-                  ) : (
-                    <span className="w-3.5 h-3.5 rounded-full border border-slate-600 shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="truncate">{stepItem.label}</span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* Progressive 3-Card Results View (Shown After Scanning) */}
       {activeResult && (
@@ -1579,162 +1481,61 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                 </span>
               </div>
               <span className="font-mono text-[11px] text-emerald-200/90">
-                {t('scanner.donePrefix')} · {tVerdict(activeResult.verdict).toUpperCase()}
+                {t('scanner.donePrefix')} ·{' '}
+                {activeResult.verdict === 'Safe' && language === 'en'
+                  ? 'NO THREAT FOUND'
+                  : tVerdict(activeResult.verdict).toUpperCase()}
               </span>
             </div>
           )}
-          {/* Card A: Clear Verdict Card */}
-          <section
-            aria-label="Scan Verdict"
-            className={`hud-card rounded-2xl p-5 sm:p-6 space-y-5 ${
-              activeResult.verdict === 'Potentially Fraudulent'
-                ? 'border-[#FF2E63]/45 bg-[#1B0B1A]/75'
-                : activeResult.verdict === 'Suspicious'
-                  ? 'border-amber-400/40 bg-amber-950/20'
-                  : 'border-[#00F0FF]/40 bg-[#071D2B]/70'
-            }`}
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-              <div className="flex items-center gap-4 sm:gap-5 min-w-0">
-                <RiskGauge
-                  score={activeResult.riskScore}
-                  verdict={activeResult.verdict}
-                  outOf100Label={t('scanner.outOf100')}
-                />
 
-                <div className="min-w-0 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span
-                      className={`inline-flex items-center gap-1.5 font-bold uppercase tracking-wider ${
-                        activeResult.verdict === 'Potentially Fraudulent'
-                          ? 'text-[#FF2E63]'
-                          : activeResult.verdict === 'Suspicious'
-                            ? 'text-amber-400'
-                            : 'text-[#00F0FF]'
-                      }`}
-                    >
-                      {activeResult.verdict === 'Potentially Fraudulent' ? (
-                        <ShieldAlert className="w-4 h-4" aria-hidden="true" />
-                      ) : activeResult.verdict === 'Suspicious' ? (
-                        <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                      )}
-                      {tVerdict(activeResult.verdict)}
-                    </span>
-                    <span className="text-slate-500">·</span>
-                    <span className="text-slate-300 font-medium">{activeResult.analysis.scamLabel}</span>
-                    {activeResult.detectedLanguage && (
-                      <>
-                        <span className="text-slate-500">·</span>
-                        <span className="text-slate-400">{activeResult.detectedLanguage}</span>
-                      </>
-                    )}
-                  </div>
-
-                  <p className="text-sm sm:text-base text-slate-100 leading-relaxed max-w-2xl">
-                    {localizedSummary}
-                  </p>
-
-                  {/* Scam DNA Pattern Match & Anonymized Hit Count */}
-                  {(activeResult.verdict !== 'Safe' || (activeResult.scamDnaCount && activeResult.scamDnaCount > 0)) && (
-                    <div className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-200">
-                      <Dna className="w-3.5 h-3.5 text-[#00F0FF] shrink-0" aria-hidden="true" />
-                      <span className="font-bold text-[#00F0FF]">{t('dna.label')}:</span>
-                      <span>
-                        {t('dna.matchesCampaign', { campaign: activeResult.analysis.scamLabel })}
-                      </span>
-                      {typeof activeResult.scamDnaCount === 'number' && activeResult.scamDnaCount > 0 && (
-                        <>
-                          <span className="text-slate-500">·</span>
-                          <span className="font-mono text-[11px] text-slate-300 tabular-nums">
-                            {t('dna.reportsLogged', { count: activeResult.scamDnaCount })}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap sm:flex-col items-stretch sm:items-end gap-2 shrink-0 self-start sm:self-center w-full sm:w-auto">
-                {/* Big Elder-Friendly 1-Tap Speak Mode Button */}
-                <button
-                  type="button"
-                  onClick={handleReadVerdictAloud}
-                  title={t('speak.elderHint')}
-                  className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-                    isSpeaking
-                      ? 'border-[#FF2E63] bg-[#FF2E63]/20 text-white shadow-[0_0_16px_rgba(255,46,99,0.3)]'
-                      : 'border-[#00F0FF]/55 bg-[#00F0FF]/14 text-[#00F0FF] hover:bg-[#00F0FF]/24'
-                  }`}
-                >
-                  {isSpeaking ? (
-                    <VolumeX className="w-5 h-5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <Volume2 className="w-5 h-5 shrink-0" aria-hidden="true" />
-                  )}
-                  <span>
-                    {isSpeaking
-                      ? t('speak.stopSpeaking')
-                      : t('speak.tapToListen', { lang: LANGUAGE_LABELS[language].name })}
-                  </span>
-                </button>
-
-                {activeResult.verdict !== 'Safe' && (
-                  <>
-                    <a
-                      href={`https://wa.me/?text=${encodeURIComponent(
-                        `VERIDEX SHIELD ALERT (${activeResult.ledgerId}): "${tVerdict(
-                          activeResult.verdict
-                        )}" — ${activeResult.analysis.scamLabel} (Risk ${
-                          activeResult.riskScore
-                        }/100).\n\n${localizedSummary}\n\nDo NOT click the link, share any OTP, or send money.${
-                          activeResult.verifyUrl ? `\nVerify report: ${activeResult.verifyUrl}` : ''
-                        }`
-                      )}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 transition-colors shadow-[0_0_16px_rgba(16,185,129,0.28)] whitespace-nowrap"
-                    >
-                      <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>{t('scanner.warnWhatsapp')}</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={handleDownloadWhatsAppCard}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-3 py-2 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
-                    >
-                      <ImageDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{t('scanner.downloadWarningCard')}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Link X-Ray Animated Destination Inspector */}
-            <LinkXRayCard
-              urlIndicators={activeResult.analysis.urlIndicators}
-              upiParsed={activeResult.upiParsed}
-            />
-
-            {/* Compact 10s Visual Scam Rewind Playback */}
-            {activeResult.verdict !== 'Safe' && (
-              <ScamRewindPlayer scamId={activeResult.analysis.scamId} language={language} />
-            )}
-
-            {/* Highlighted Trigger Phrases */}
-            <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-4 space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                {t('scanner.redFlagsHeading')}
-              </div>
-              <HighlightedContent
-                text={activeResult.inputPreview}
-                spans={activeResult.analysis.highlightedPhrases}
+          {/* Primary Light Case-File Verdict Sheet (#E9EDF3 on #05080F) */}
+          <VerdictCaseFileCard
+            entry={activeResult}
+            language={language}
+            localizedVerdictLabel={tVerdict(activeResult.verdict)}
+            localizedSummary={localizedSummary}
+            outOf100Label={t('scanner.outOf100')}
+            isSpeaking={isSpeaking}
+            speakHint={t('speak.elderHint')}
+            speakLabel={t('speak.tapToListen', { lang: LANGUAGE_LABELS[language].name })}
+            stopSpeakLabel={t('speak.stopSpeaking')}
+            warnWhatsappLabel={t('scanner.warnWhatsapp')}
+            downloadWarningCardLabel={t('scanner.downloadWarningCard')}
+            savePdfLabel={t('scanner.savePdf')}
+            reportCybercrimeLabel={t('scanner.reportCybercrime')}
+            dnaLabel={t('dna.label')}
+            dnaMatchLabel={t('dna.matchesCampaign', { campaign: activeResult.analysis.scamLabel })}
+            dnaReportsLabel={
+              typeof activeResult.scamDnaCount === 'number' && activeResult.scamDnaCount > 0
+                ? t('dna.reportsLogged', { count: activeResult.scamDnaCount })
+                : undefined
+            }
+            onReadAloud={handleReadVerdictAloud}
+            onDownloadWhatsAppCard={handleDownloadWhatsAppCard}
+            onDownloadPdf={handleDownloadActivePdf}
+            onNewCheck={handleNewCheck}
+            onOpenVerifyLedger={onOpenVerifyLedger}
+            forensicAppendix={
+              <CaseFileForensicSections
+                entry={activeResult}
+                language={language}
+                dnaLabel={t('dna.label')}
+                dnaMatchLabel={t('dna.matchesCampaign', {
+                  campaign: activeResult.analysis.scamLabel,
+                })}
+                dnaReportsLabel={
+                  typeof activeResult.scamDnaCount === 'number' &&
+                  activeResult.scamDnaCount > 0
+                    ? t('dna.reportsLogged', { count: activeResult.scamDnaCount })
+                    : undefined
+                }
+                onDownloadPdf={handleDownloadActivePdf}
+                onOpenPrintModal={() => setPrintModalOpen(true)}
+                onOpenVerifyLedger={onOpenVerifyLedger}
               />
-            </div>
-          </section>
+            }
+          />
 
           {/* Card B: Immediate Self-Solve Actions ("Do This Now") */}
           <section aria-label="Immediate Self-Solve Actions" className="hud-card rounded-2xl p-5 sm:p-6 space-y-4">
@@ -1827,29 +1628,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() =>
-                  generateForensicPdf({
-                    reportId: activeResult.id,
-                    ledgerId: activeResult.ledgerId,
-                    timestampIso: activeResult.createdAt,
-                    istTimestamp: activeResult.istTimestamp,
-                    inputPreview: activeResult.inputPreview,
-                    sha256: activeResult.sha256,
-                    rawFileSha256: activeResult.rawFileSha256,
-                    fileName: activeResult.fileName || uploadedFileName || undefined,
-                    fileSizeBytes: activeResult.fileSizeBytes,
-                    analysis: activeResult.analysis,
-                    aiSummary: localizedSummary || activeResult.aiSummary,
-                    subsystems: activeResult.subsystems,
-                    apkInspection: activeResult.apkInspection,
-                    upiParsed: activeResult.upiParsed,
-                    mediaMetadata: activeResult.mediaMetadata,
-                    signatureB64u: activeResult.signatureB64u,
-                    keyFingerprint: activeResult.keyFingerprint,
-                    verifyUrl: activeResult.verifyUrl,
-                    qrDataUrl: activeResult.qrDataUrl,
-                  })
-                }
+                onClick={handleDownloadActivePdf}
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-white/10 border border-white/15 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:border-[#00F0FF]/60 hover:text-[#00F0FF] transition-colors"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
@@ -1910,494 +1689,11 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             )}
           </section>
 
-          {/* Layer 2: Expandable Forensic Telemetry & Audit Dossier */}
-          <section className="hud-card rounded-2xl overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowTechnicalDetails((v) => !v)}
-              aria-expanded={showTechnicalDetails}
-              className="w-full px-5 sm:px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition-colors"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
-                  <span>{t('dossier.heading')}</span>
-                  <span className="rounded-md border border-[#00F0FF]/35 bg-[#00F0FF]/10 px-2 py-0.5 font-mono text-[11px] font-bold text-[#00F0FF]">
-                    {activeResult.ledgerId}
-                  </span>
-                </div>
-                <div className="font-mono text-[11px] text-slate-400 break-all mt-0.5">
-                  SHA-256: {activeResult.sha256}
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#00F0FF] shrink-0">
-                <span>{showTechnicalDetails ? t('scanner.hideDetails') : t('scanner.showBreakdown')}</span>
-                {showTechnicalDetails ? (
-                  <ChevronUp className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" aria-hidden="true" />
-                )}
-              </span>
-            </button>
-
-            {showTechnicalDetails && (
-              <div className="px-5 sm:px-6 pb-6 pt-4 border-t border-white/10 space-y-5">
-                {/* Case Ledger Metadata Bar */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-3.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      {t('dossier.ledgerId')}
-                    </div>
-                    <div className="font-mono text-sm font-bold text-[#00F0FF] mt-1">
-                      {activeResult.ledgerId}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-3.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      {t('dossier.timestampIst')}
-                    </div>
-                    <div className="font-mono text-xs text-white mt-1">{activeResult.istTimestamp}</div>
-                  </div>
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-3.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      {t('dossier.timestampIso')}
-                    </div>
-                    <div className="font-mono text-xs text-slate-300 mt-1">{activeResult.createdAt}</div>
-                  </div>
-                </div>
-
-                {/* Full SHA-256 Digest + Print/PDF Dossier CTA */}
-                <div className="rounded-xl border border-white/10 bg-[#060B19]/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      {t('dossier.sha256')}
-                    </div>
-                    <div className="font-mono text-xs text-slate-100 break-all mt-0.5">
-                      {activeResult.sha256}
-                    </div>
-                    {activeResult.rawFileSha256 && activeResult.rawFileSha256 !== activeResult.sha256 && (
-                      <div className="font-mono text-[11px] text-slate-400 break-all">
-                        RAW FILE SHA-256: {activeResult.rawFileSha256}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(activeResult.sha256);
-                        setCopiedSha(true);
-                        setTimeout(() => setCopiedSha(false), 1600);
-                      }}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 hover:border-[#00F0FF]/50"
-                    >
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{copiedSha ? t('scanner.copied') : 'Copy SHA-256'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPrintModalOpen(true)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#00F0FF] px-3.5 py-2 text-xs font-bold text-[#060B19] hover:bg-[#47f4ff] transition-colors"
-                    >
-                      <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{t('dossier.downloadReport')}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Ed25519 Signed Verdict Attestation & QR Code */}
-                {(activeResult.signatureB64u || activeResult.qrDataUrl) && (
-                  <div className="rounded-xl border border-emerald-400/30 bg-emerald-950/15 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300">
-                        <KeyRound className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>{t('verify.badge')}</span>
-                        {activeResult.keyFingerprint && (
-                          <span className="font-mono text-[10px] text-emerald-200/80">
-                            · {activeResult.keyFingerprint}
-                          </span>
-                        )}
-                      </div>
-                      {activeResult.verifyUrl && (
-                        <div className="font-mono text-[11px] text-slate-200 break-all">
-                          {activeResult.verifyUrl}
-                        </div>
-                      )}
-                      {activeResult.signatureB64u && (
-                        <div className="font-mono text-[10px] text-slate-400 break-all">
-                          Sig: {activeResult.signatureB64u}
-                        </div>
-                      )}
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => onOpenVerifyLedger?.(activeResult.ledgerId)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 transition-colors mt-1"
-                        >
-                          <span>{t('verify.openVerifier')}</span>
-                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {activeResult.qrDataUrl && (
-                      <div className="rounded-xl bg-white p-2 shrink-0 self-start sm:self-center">
-                        <img
-                          src={activeResult.qrDataUrl}
-                          alt={`QR Code for ${activeResult.ledgerId}`}
-                          className="w-20 h-20 block"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Deep Binary (.APK), Decoded UPI URI & EXIF/C2PA Media Forensics */}
-                {(activeResult.upiParsed ||
-                  activeResult.apkInspection?.isValidZip ||
-                  activeResult.mediaMetadata) && (
-                  <div className="rounded-xl border border-[#00F0FF]/25 bg-[#060B19]/70 p-4 space-y-3 text-xs">
-                    <div className="font-semibold uppercase tracking-wider text-[11px] text-[#00F0FF]">
-                      Deep Binary, UPI &amp; Media Forensics (Local On-Device Inspection)
-                    </div>
-
-                    {activeResult.upiParsed && (
-                      <div className="space-y-1.5">
-                        <div className="font-semibold text-white">Decoded UPI Payment URI</div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] font-mono">
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 break-all">
-                            <span className="text-slate-400">VPA (pa):</span>{' '}
-                            <span className="text-white">{activeResult.upiParsed.payeeVpa || '—'}</span>
-                          </div>
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">Payee (pn):</span>{' '}
-                            <span className="text-white">{activeResult.upiParsed.payeeName || '—'}</span>
-                          </div>
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">Amount:</span>{' '}
-                            <span className="text-white">
-                              {activeResult.upiParsed.amountInr
-                                ? `${activeResult.upiParsed.currency || 'INR'} ${activeResult.upiParsed.amountInr}`
-                                : 'Dynamic / Open'}
-                            </span>
-                          </div>
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">Intent:</span>{' '}
-                            <span className={activeResult.upiParsed.actionType !== 'pay' ? 'text-[#FF8AA8] font-bold' : 'text-white'}>
-                              {activeResult.upiParsed.actionType.toUpperCase()}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {activeResult.apkInspection?.isValidZip && (
-                      <div className="space-y-1.5">
-                        <div className="font-semibold text-white">
-                          .APK Archive Manifest &amp; Permission Scan (
-                          {activeResult.apkInspection.hasAndroidManifest ? 'Binary AXML Decoded' : 'Package Archive Inspected'})
-                        </div>
-                        <div className="font-mono text-[11px] text-slate-300">
-                          {activeResult.apkInspection.summary}
-                        </div>
-                        {activeResult.apkInspection.dangerousPermissions.length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {activeResult.apkInspection.dangerousPermissions.map((perm) => (
-                              <span
-                                key={perm}
-                                className="rounded-md border border-[#FF2E63]/45 bg-[#FF2E63]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#FF8AA8]"
-                              >
-                                {perm}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="text-[11px] text-slate-400">
-                            No high-risk SMS, Accessibility, or Overlay permissions matched locally.
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {activeResult.mediaMetadata && (
-                      <div className="space-y-1.5">
-                        <div className="font-semibold text-white">
-                          Image / Media Header &amp; C2PA Provenance ({activeResult.mediaMetadata.format})
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] font-mono">
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">Dimensions:</span>{' '}
-                            <span className="text-white">
-                              {activeResult.mediaMetadata.width && activeResult.mediaMetadata.height
-                                ? `${activeResult.mediaMetadata.width}×${activeResult.mediaMetadata.height}`
-                                : '—'}
-                            </span>
-                          </div>
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">Camera/Make:</span>{' '}
-                            <span className="text-white">
-                              {[activeResult.mediaMetadata.make, activeResult.mediaMetadata.model].filter(Boolean).join(' ') || 'Stripped / None'}
-                            </span>
-                          </div>
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">Software Tag:</span>{' '}
-                            <span className={activeResult.mediaMetadata.aiToolMarkers.length > 0 ? 'text-[#FF8AA8] font-bold' : 'text-white'}>
-                              {activeResult.mediaMetadata.software ||
-                                (activeResult.mediaMetadata.aiToolMarkers.length > 0
-                                  ? activeResult.mediaMetadata.aiToolMarkers.join(', ')
-                                  : 'None')}
-                            </span>
-                          </div>
-                          <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                            <span className="text-slate-400">C2PA / GPS:</span>{' '}
-                            <span className="text-white">
-                              {activeResult.mediaMetadata.c2paDetected ? 'C2PA Present' : 'No C2PA'} · {activeResult.mediaMetadata.hasGpsTag ? 'GPS EXIF' : 'No GPS'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Proprietary Subsystem Confidence Matrix */}
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                    {t('dossier.matrixTitle')}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {activeResult.subsystems.map((sub) => (
-                      <div
-                        key={sub.id}
-                        className="rounded-xl border border-white/10 bg-[#060B19]/65 p-3.5 space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-white">{sub.name}</span>
-                          <span
-                            className={`font-mono font-bold tabular-nums ${
-                              sub.confidence >= 70
-                                ? 'text-[#FF8AA8]'
-                                : sub.confidence >= 35
-                                  ? 'text-amber-300'
-                                  : 'text-[#00F0FF]'
-                            }`}
-                          >
-                            {sub.confidence}% · {sub.state}
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              sub.confidence >= 70
-                                ? 'bg-[#FF2E63]'
-                                : sub.confidence >= 35
-                                  ? 'bg-amber-400'
-                                  : 'bg-[#00F0FF]'
-                            }`}
-                            style={{ width: `${sub.confidence}%` }}
-                          />
-                        </div>
-                        <p className="text-[11px] text-slate-400 leading-relaxed">
-                          {sanitizeSubsystemText(sub.summary)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Score Breakdown */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-3.5">
-                    <div className="text-slate-400">{t('scanner.scoreText')}</div>
-                    <div className="font-mono text-lg font-bold text-white tabular-nums mt-1">
-                      {activeResult.analysis.breakdown.textScore} / 60
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-3.5">
-                    <div className="text-slate-400">{t('scanner.scoreUrl')}</div>
-                    <div className="font-mono text-lg font-bold text-white tabular-nums mt-1">
-                      {activeResult.analysis.breakdown.urlScore} / 35
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-3.5">
-                    <div className="text-slate-400">{t('scanner.scoreBehavior')}</div>
-                    <div className="font-mono text-lg font-bold text-white tabular-nums mt-1">
-                      {activeResult.analysis.breakdown.behaviorScore} / 25
-                    </div>
-                  </div>
-                </div>
-
-                {/* Itemized Reasons */}
-                {activeResult.reasons.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-slate-300">{t('scanner.whyFlagged')}</div>
-                    <ul className="space-y-1.5 text-xs text-slate-300">
-                      {activeResult.reasons.map((reason, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#00F0FF] mt-0.5 shrink-0" aria-hidden="true" />
-                          <span>{sanitizeSubsystemText(reason)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {/* Subsystem Check Breakdown */}
-                {activeResult.diagnostics && (
-                  <div className="rounded-xl border border-white/10 bg-[#060B19]/60 p-4 space-y-2.5 text-xs">
-                    <div className="font-semibold text-white">{t('scanner.checkBreakdown')}</div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-300">
-                      <div>
-                        <span className="text-slate-400">Neural Semantic Triage:</span>{' '}
-                        {sanitizeSubsystemText(activeResult.aiStatusNote)}
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Scam Radar Cache:</span>{' '}
-                        {activeResult.diagnostics.scamRadarCacheHit
-                          ? `Verified Cache Hit (${activeResult.diagnostics.scamRadarMatches.join(', ')})`
-                          : 'No verified cache match'}
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Web &amp; Sandbox Telemetry:</span>{' '}
-                        {sanitizeSubsystemText(activeResult.diagnostics.safeBrowsingStatus)}
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Binary &amp; APK Sandbox Core:</span>{' '}
-                        {sanitizeSubsystemText(activeResult.diagnostics.virusTotalStatus)}
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Domain Intelligence Radar:</span>{' '}
-                        {sanitizeSubsystemText(activeResult.diagnostics.whoisStatus)}
-                      </div>
-                      {(activeResult.diagnostics.whoisDomain ||
-                        typeof activeResult.diagnostics.whoisDomainAgeDays === 'number' ||
-                        activeResult.diagnostics.whoisRegistrarName) && (
-                        <div className="sm:col-span-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[11px] text-slate-200 flex flex-wrap gap-x-4 gap-y-1">
-                          {activeResult.diagnostics.whoisDomain && (
-                            <span>Root: {activeResult.diagnostics.whoisDomain}</span>
-                          )}
-                          {typeof activeResult.diagnostics.whoisDomainAgeDays === 'number' && (
-                            <span
-                              className={
-                                activeResult.diagnostics.whoisDomainAgeDays < 30
-                                  ? 'text-[#FF8AA8] font-bold'
-                                  : 'text-emerald-300'
-                              }
-                            >
-                              Age: {activeResult.diagnostics.whoisDomainAgeDays}d
-                            </span>
-                          )}
-                          {activeResult.diagnostics.whoisCreatedDate && (
-                            <span>Created: {activeResult.diagnostics.whoisCreatedDate.slice(0, 10)}</span>
-                          )}
-                          {activeResult.diagnostics.whoisRegistrarName && (
-                            <span>Registrar: {activeResult.diagnostics.whoisRegistrarName}</span>
-                          )}
-                          {activeResult.diagnostics.whoisAbuseEmail && (
-                            <span>Abuse: {activeResult.diagnostics.whoisAbuseEmail}</span>
-                          )}
-                        </div>
-                      )}
-                      <div>
-                        <span className="text-slate-400">Visual Artifact Core:</span>{' '}
-                        {sanitizeSubsystemText(activeResult.diagnostics.hiveAiStatus)}
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Acoustic Frequency Guard:</span>{' '}
-                        {sanitizeSubsystemText(activeResult.diagnostics.realityDefenderStatus)}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Parsed URLs */}
-                {activeResult.analysis.urlIndicators.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-slate-300">{t('scanner.urlIndicators')}</div>
-                    <div className="overflow-x-auto rounded-xl border border-white/10">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-white/5 text-slate-400">
-                          <tr>
-                            <th className="px-3 py-2 font-medium">{t('scanner.domainCol')} / Registrable Root</th>
-                            <th className="px-3 py-2 font-medium">Suffix</th>
-                            <th className="px-3 py-2 font-medium">{t('scanner.flagsCol')}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/10">
-                          {activeResult.analysis.urlIndicators.map((u, idx) => (
-                            <tr key={idx}>
-                              <td className="px-3 py-2 font-mono text-white">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span>{u.registrableDomain || u.domain}</span>
-                                  {u.isCriticalSpoof && (
-                                    <span className="rounded bg-[#FF2E63]/20 border border-[#FF2E63]/45 px-1.5 py-0.5 text-[10px] font-bold text-[#FF8AA8]">
-                                      CRITICAL BRAND SPOOF
-                                    </span>
-                                  )}
-                                </div>
-                                {u.subdomain && (
-                                  <div className="text-[11px] text-slate-400">
-                                    Full Host: {u.domain}
-                                  </div>
-                                )}
-                                {u.decodedDomain && u.decodedDomain !== u.domain && (
-                                  <div className="text-[11px] text-amber-300">
-                                    Decoded IDN: {u.decodedDomain}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="px-3 py-2 font-mono text-slate-400">
-                                {u.publicSuffix ? `.${u.publicSuffix}` : u.tld ? `.${u.tld}` : '—'}
-                              </td>
-                              <td className="px-3 py-2 text-slate-300">
-                                {u.flags.length ? u.flags.join(' · ') : t('scanner.noAnomalies')}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-
-                {/* Resolution JSON Schema */}
-                <div className="pt-2 border-t border-white/10">
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowJsonSchema((v) => !v)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#00F0FF] hover:underline"
-                    >
-                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                      {showJsonSchema ? t('scanner.hideJson') : t('scanner.inspectJson')}
-                    </button>
-                    {showJsonSchema && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(
-                            JSON.stringify(activeResult.analysis.resolutionBlueprint, null, 2)
-                          );
-                          setCopiedJson(true);
-                          setTimeout(() => setCopiedJson(false), 1800);
-                        }}
-                        className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white"
-                      >
-                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        {copiedJson ? t('scanner.copied') : t('scanner.copyJson')}
-                      </button>
-                    )}
-                  </div>
-                  {showJsonSchema && (
-                    <pre className="mt-3 overflow-x-auto rounded-xl border border-white/10 bg-[#040711] p-4 font-mono text-xs text-slate-200">
-                      {JSON.stringify(activeResult.analysis.resolutionBlueprint, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              </div>
-            )}
-          </section>
         </div>
       )}
+
+      {/* Live Threat Intelligence Pulse Widget */}
+      <LiveThreatPulseWidget refreshTrigger={pulseRefreshTick} />
 
       {/* Interactive Sample Case Dossier & Who Veridex Protects */}
       <SampleAuditAndSolutions

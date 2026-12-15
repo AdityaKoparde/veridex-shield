@@ -42,6 +42,21 @@ import {
   type SignedVerdictPayload,
 } from './src/utils/verdictVerification';
 import type { SupportedLanguage } from './src/data/veridexData';
+import { parseEd25519PrivateKeyInput } from './server/ed25519KeyParser';
+import {
+  getThreatPulseSnapshot,
+  matchThreatFeedIndicators,
+  recordAnonymizedThreatArtifacts,
+  startThreatFeedScheduler,
+} from './server/threatFeeds';
+import {
+  VERDICT_CACHE_TTL_MS,
+  computeServerEffectiveRiskScore,
+  ensureThreatIntelAndCacheSchema,
+  incrementCachedVerdictScanCount,
+  lookupCachedVerdictInDb,
+  storeCachedVerdictInDb,
+} from './server/verdictCache';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -198,24 +213,16 @@ function computeKeyFingerprint(publicKeyPem: string): string {
 function getVeridexSigningKeys(): VeridexSigningKeys {
   if (cachedSigningKeys) return cachedSigningKeys;
 
-  const envPrivatePem = process.env.VERIDEX_SIGNING_PRIVATE_KEY?.trim();
-  if (envPrivatePem) {
-    try {
-      const normalizedPem = envPrivatePem.replace(/\\n/g, '\n');
-      const privateKeyObj = crypto.createPrivateKey(normalizedPem);
-      const publicKeyObj = crypto.createPublicKey(privateKeyObj);
-      const publicKeyPem = publicKeyObj.export({ type: 'spki', format: 'pem' }).toString();
-      cachedSigningKeys = {
-        privateKeyPem: normalizedPem,
-        publicKeyPem,
-        privateKeyObj,
-        publicKeyObj,
-        keyFingerprint: computeKeyFingerprint(publicKeyPem),
-      };
-      return cachedSigningKeys;
-    } catch (err) {
-      console.warn('Invalid VERIDEX_SIGNING_PRIVATE_KEY env; falling back to persisted local Ed25519 keypair:', err instanceof Error ? err.message : err);
-    }
+  const parsedEnvKey = parseEd25519PrivateKeyInput(process.env.VERIDEX_SIGNING_PRIVATE_KEY);
+  if (parsedEnvKey) {
+    cachedSigningKeys = {
+      privateKeyPem: parsedEnvKey.privateKeyPem,
+      publicKeyPem: parsedEnvKey.publicKeyPem,
+      privateKeyObj: parsedEnvKey.privateKeyObj,
+      publicKeyObj: parsedEnvKey.publicKeyObj,
+      keyFingerprint: computeKeyFingerprint(parsedEnvKey.publicKeyPem),
+    };
+    return cachedSigningKeys;
   }
 
   ensureDataDir();
@@ -1438,10 +1445,10 @@ async function startServer() {
         "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://cdn.jsdelivr.net",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
-        "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net",
+        "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://www.google.com",
         "connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com https://fonts.googleapis.com https://fonts.gstatic.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
         "worker-src 'self' blob: https://cdn.jsdelivr.net",
-        "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google",
+        "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://www.google.com",
         "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
         "object-src 'none'",
         "base-uri 'self'",
@@ -1582,19 +1589,7 @@ async function startServer() {
           `CREATE INDEX IF NOT EXISTS idx_user_scans_created_at ON user_scans(created_at DESC)`
         );
 
-        await db.execute(`
-          CREATE TABLE IF NOT EXISTS verdict_cache (
-            cache_key TEXT PRIMARY KEY,
-            sha256 TEXT NOT NULL,
-            lang TEXT NOT NULL DEFAULT 'en',
-            payload_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-          )
-        `);
-        await db.execute(
-          `CREATE INDEX IF NOT EXISTS idx_verdict_cache_sha ON verdict_cache(sha256)`
-        );
+        await ensureThreatIntelAndCacheSchema(db);
 
         await db.execute(`
           CREATE TABLE IF NOT EXISTS traffic_stats (
@@ -2079,7 +2074,10 @@ async function startServer() {
     res.json({ items: store.radar.filter((r) => r.verified) });
   });
 
-  const serverVerdictMemoryCache = new Map<string, { payload: Record<string, unknown>; expiresAt: number }>();
+  const serverVerdictMemoryCache = new Map<
+    string,
+    { payload: Record<string, unknown>; riskScore: number; scanCount: number; expiresAt: number }
+  >();
   const inFlightScans = new Map<string, Promise<Record<string, unknown>>>();
 
   app.post('/api/traffic/hit', scanBurstLimiter, (req, res) => {
@@ -2087,6 +2085,15 @@ async function startServer() {
     const isThreat = verdict === 'Potentially Fraudulent' || verdict === 'Suspicious';
     void recordTrafficStat({ isThreat, isCacheHit: true });
     res.status(204).end();
+  });
+
+  app.get('/api/threat-pulse', async (_req, res) => {
+    try {
+      const snapshot = await getThreatPulseSnapshot(getAppDb);
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to load threat intelligence pulse.' });
+    }
   });
 
   app.get('/api/scam-dna', async (_req, res) => {
@@ -2303,6 +2310,8 @@ async function startServer() {
       fileName,
       fileSha256,
       cacheSha256,
+      apkPackageName,
+      apkCertSha256,
       uiLanguage,
       language,
     } = req.body as {
@@ -2316,6 +2325,8 @@ async function startServer() {
       fileName?: unknown;
       fileSha256?: unknown;
       cacheSha256?: unknown;
+      apkPackageName?: unknown;
+      apkCertSha256?: unknown;
       uiLanguage?: unknown;
       language?: unknown;
     };
@@ -2328,6 +2339,14 @@ async function startServer() {
     const cleanSha256 =
       typeof fileSha256 === 'string' && /^[a-f0-9]{64}$/i.test(fileSha256.trim())
         ? fileSha256.trim().toLowerCase()
+        : undefined;
+    const cleanApkPkg =
+      typeof apkPackageName === 'string' && /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/i.test(apkPackageName.trim())
+        ? apkPackageName.trim().toLowerCase().slice(0, 140)
+        : undefined;
+    const cleanApkCertSha =
+      typeof apkCertSha256 === 'string' && /^[a-f0-9]{64}$/i.test(apkCertSha256.trim())
+        ? apkCertSha256.trim().toLowerCase()
         : undefined;
     const requestedLang = typeof language === 'string' ? language : typeof uiLanguage === 'string' ? uiLanguage : 'en';
     const cleanUiLang = requestedLang.slice(0, 8);
@@ -2364,14 +2383,40 @@ async function startServer() {
       )
       .map((r) => `${r.indicator} (${r.category})`);
 
+    const threatFeedMatches = await matchThreatFeedIndicators(getAppDb, {
+      urls: urlList,
+      text: cleanContent,
+      fileSha256: cleanSha256,
+      apkPackageName: cleanApkPkg,
+    });
+    const liveGlobalFeedMatches = threatFeedMatches.filter((m) => m.isLiveGlobalFeed);
+
+    // Compute canonical SHA-256 cache key for cross-device parity + 100-phone concurrency
+    const canonicalBodyHash =
+      typeof cacheSha256 === 'string' && /^[a-f0-9]{64}$/i.test(cacheSha256.trim())
+        ? cacheSha256.trim().toLowerCase()
+        : crypto
+            .createHash('sha256')
+            .update(
+              JSON.stringify({
+                t: normalizeTextForCache(cleanContent),
+                s: cleanSha256 || (attachedMediaB64 ? crypto.createHash('sha256').update(attachedMediaB64).digest('hex') : ''),
+                u: urlList.map((u) => u.trim()),
+                c: cleanChannel,
+              })
+            )
+            .digest('hex');
+    const serverCacheKey = `${canonicalBodyHash}:${cleanUiLang}`;
+    const fallbackDeterministic = analyzeThreatDeterministic(cleanContent, 'Auto');
+
     const scamRadarCacheHit = scamRadarMatches.length > 0 && !attachedMediaB64;
 
     if (scamRadarCacheHit) {
-      void recordTrafficStat({ isThreat: true, isCacheHit: true });
-      res.json({
+      const radarPayload: Record<string, unknown> = {
         scamRadarCacheHit: true,
         cacheHit: true,
         scamRadarMatches,
+        threatFeedMatches,
         aiStatus: 'cache',
         modelUsed: null,
         aiStatusNote: `Matched verified Scam Radar cache (${scamRadarMatches.join(', ')}); external API calls bypassed.`,
@@ -2403,82 +2448,64 @@ async function startServer() {
         hiveAi: { checked: false, deepfakeScore: null, flagged: false, matchedClasses: [], status: 'No media file attached' },
         realityDefender: { checked: false, deepfakeScore: null, verdictStatus: null, flagged: false, status: 'No media file attached' },
         aiAssessment: null,
-      });
-      return;
-    }
+      };
 
-    // Compute canonical cache key for cross-device parity + 100-phone concurrency
-    const canonicalBodyHash =
-      typeof cacheSha256 === 'string' && /^[a-f0-9]{64}$/i.test(cacheSha256.trim())
-        ? cacheSha256.trim().toLowerCase()
-        : crypto
-            .createHash('sha256')
-            .update(
-              JSON.stringify({
-                t: normalizeTextForCache(cleanContent),
-                s: cleanSha256 || (attachedMediaB64 ? crypto.createHash('sha256').update(attachedMediaB64).digest('hex') : ''),
-                u: urlList.map((u) => u.trim()),
-                c: cleanChannel,
-              })
-            )
-            .digest('hex');
-    const serverCacheKey = `${canonicalBodyHash}:${cleanUiLang}`;
-
-    const fallbackDeterministic = analyzeThreatDeterministic(cleanContent, 'Auto');
-
-    // 1. Check in-memory LRU cache
-    const memEntry = serverVerdictMemoryCache.get(serverCacheKey);
-    if (memEntry && memEntry.expiresAt > Date.now()) {
-      const memAi = memEntry.payload.aiAssessment as { verdict?: string; scamId?: string } | null;
-      const memScamId = memAi?.scamId || fallbackDeterministic.scamId;
-      const isThreat = memAi?.verdict === 'Potentially Fraudulent' || memAi?.verdict === 'Suspicious';
-      void recordTrafficStat({ isThreat, isCacheHit: true });
-      const count = await getScamDnaHitCount(memScamId);
-      res.json({ ...memEntry.payload, cacheHit: true, scamDna: { scamId: memScamId, count } });
-      return;
-    }
-
-    // 2. Check shared Turso verdict_cache
-    try {
-      const db = await getAppDb();
-      const dbRes = await db.execute({
-        sql: `SELECT payload_json FROM verdict_cache WHERE cache_key = ? LIMIT 1`,
-        args: [serverCacheKey],
-      });
-      if (dbRes.rows[0]) {
-        const parsedCached = JSON.parse(String((dbRes.rows[0] as Record<string, unknown>).payload_json || '{}')) as Record<string, unknown>;
-        if (parsedCached && typeof parsedCached === 'object' && 'aiStatus' in parsedCached) {
-          if (serverVerdictMemoryCache.size > 1500) {
-            const oldest = serverVerdictMemoryCache.keys().next().value;
-            if (oldest) serverVerdictMemoryCache.delete(oldest);
+      let radarScanCount = 1;
+      const existingRadarMem = serverVerdictMemoryCache.get(serverCacheKey);
+      if (existingRadarMem && existingRadarMem.expiresAt > Date.now()) {
+        existingRadarMem.scanCount += 1;
+        radarScanCount = existingRadarMem.scanCount;
+        getAppDb()
+          .then((db) => incrementCachedVerdictScanCount(db, serverCacheKey))
+          .catch(() => {});
+      } else {
+        try {
+          const db = await getAppDb();
+          const existingRadarRow = await lookupCachedVerdictInDb(db, serverCacheKey);
+          if (existingRadarRow) {
+            radarScanCount = await incrementCachedVerdictScanCount(db, serverCacheKey);
+          } else {
+            await storeCachedVerdictInDb(db, {
+              cacheKey: serverCacheKey,
+              sha256: canonicalBodyHash,
+              lang: cleanUiLang,
+              payload: radarPayload,
+              verdictSummary: {
+                verdict: 'Potentially Fraudulent',
+                scamId: fallbackDeterministic.scamId,
+                riskScore: Math.max(84, fallbackDeterministic.breakdown.totalScore),
+                channel: cleanChannel,
+              },
+            });
           }
           serverVerdictMemoryCache.set(serverCacheKey, {
-            payload: parsedCached,
-            expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+            payload: radarPayload,
+            riskScore: Math.max(84, fallbackDeterministic.breakdown.totalScore),
+            scanCount: radarScanCount,
+            expiresAt: Date.now() + VERDICT_CACHE_TTL_MS,
           });
-          const cachedAi = parsedCached.aiAssessment as { verdict?: string; scamId?: string } | null;
-          const cachedScamId = cachedAi?.scamId || fallbackDeterministic.scamId;
-          const isThreat = cachedAi?.verdict === 'Potentially Fraudulent' || cachedAi?.verdict === 'Suspicious';
-          void recordTrafficStat({ isThreat, isCacheHit: true });
-          const count = await getScamDnaHitCount(cachedScamId);
-          res.json({ ...parsedCached, cacheHit: true, scamDna: { scamId: cachedScamId, count } });
-          return;
+        } catch {
+          // Non-blocking DB counter fallback
         }
       }
-    } catch {
-      // Cache lookup fallback seamlessly proceeds to fresh scan
-    }
 
-    // 3. In-flight deduplication so 100 phones scanning identical item trigger only 1 upstream run
-    const existingFlight = inFlightScans.get(serverCacheKey);
-    if (existingFlight) {
-      const sharedResult = await existingFlight;
-      const sharedAi = sharedResult.aiAssessment as { verdict?: string; scamId?: string } | null;
-      const sharedScamId = sharedAi?.scamId || fallbackDeterministic.scamId;
-      const isThreat = sharedAi?.verdict === 'Potentially Fraudulent' || sharedAi?.verdict === 'Suspicious';
-      void recordTrafficStat({ isThreat, isCacheHit: true });
-      const count = await getScamDnaHitCount(sharedScamId);
-      res.json({ ...sharedResult, cacheHit: true, scamDna: { scamId: sharedScamId, count } });
+      void recordAnonymizedThreatArtifacts(getAppDb, {
+        riskScore: Math.max(84, fallbackDeterministic.breakdown.totalScore),
+        scamId: fallbackDeterministic.scamId,
+        text: cleanContent,
+        urls: urlList,
+        fileName: cleanFileName,
+        fileSha256: cleanSha256,
+        apkPackageName: cleanApkPkg,
+        apkCertSha256: cleanApkCertSha,
+      });
+      const scamDnaCount = await recordScamDnaHit(fallbackDeterministic.scamId);
+      void recordTrafficStat({ isThreat: true, isCacheHit: true });
+      res.json({
+        ...radarPayload,
+        scanCount: radarScanCount,
+        scamDna: { scamId: fallbackDeterministic.scamId, count: scamDnaCount },
+      });
       return;
     }
 
@@ -2498,6 +2525,93 @@ async function startServer() {
           !p.indicator.hasOpenRedirect &&
           !p.indicator.hasPunycodeOrHomoglyph
       );
+
+    const hasFreshLiveFeedEscalation = liveGlobalFeedMatches.length > 0 && !isCleanAllowlistedPayload;
+
+    // 1. Check in-memory 12h LRU cache (<5ms response)
+    const memEntry = serverVerdictMemoryCache.get(serverCacheKey);
+    if (
+      memEntry &&
+      memEntry.expiresAt > Date.now() &&
+      !(hasFreshLiveFeedEscalation && memEntry.riskScore < 90)
+    ) {
+      memEntry.scanCount += 1;
+      const memAi = memEntry.payload.aiAssessment as { verdict?: string; scamId?: string } | null;
+      const memScamId = memAi?.scamId || fallbackDeterministic.scamId;
+      const isThreat =
+        memEntry.riskScore >= 40 ||
+        memAi?.verdict === 'Potentially Fraudulent' ||
+        memAi?.verdict === 'Suspicious';
+      void recordTrafficStat({ isThreat, isCacheHit: true });
+      getAppDb()
+        .then((db) => incrementCachedVerdictScanCount(db, serverCacheKey))
+        .catch(() => {});
+      const count = await getScamDnaHitCount(memScamId);
+      res.json({
+        ...memEntry.payload,
+        cacheHit: true,
+        scanCount: memEntry.scanCount,
+        threatFeedMatches,
+        scamDna: { scamId: memScamId, count },
+      });
+      return;
+    }
+
+    // 2. Check shared Turso 12h verdict_cache (<50ms cross-device hit)
+    try {
+      const db = await getAppDb();
+      const cachedRow = await lookupCachedVerdictInDb(db, serverCacheKey);
+      if (cachedRow && !(hasFreshLiveFeedEscalation && cachedRow.riskScore < 90)) {
+        const incrementedCount = await incrementCachedVerdictScanCount(db, serverCacheKey);
+        if (serverVerdictMemoryCache.size > 1500) {
+          const oldest = serverVerdictMemoryCache.keys().next().value;
+          if (oldest) serverVerdictMemoryCache.delete(oldest);
+        }
+        serverVerdictMemoryCache.set(serverCacheKey, {
+          payload: cachedRow.payload,
+          riskScore: cachedRow.riskScore,
+          scanCount: incrementedCount,
+          expiresAt: Date.parse(cachedRow.expiresAt) || Date.now() + VERDICT_CACHE_TTL_MS,
+        });
+        const cachedAi = cachedRow.payload.aiAssessment as { verdict?: string; scamId?: string } | null;
+        const cachedScamId = cachedAi?.scamId || fallbackDeterministic.scamId;
+        const isThreat =
+          cachedRow.riskScore >= 40 ||
+          cachedAi?.verdict === 'Potentially Fraudulent' ||
+          cachedAi?.verdict === 'Suspicious';
+        void recordTrafficStat({ isThreat, isCacheHit: true });
+        const count = await getScamDnaHitCount(cachedScamId);
+        res.json({
+          ...cachedRow.payload,
+          cacheHit: true,
+          scanCount: incrementedCount,
+          threatFeedMatches,
+          scamDna: { scamId: cachedScamId, count },
+        });
+        return;
+      }
+    } catch {
+      // Cache lookup fallback seamlessly proceeds to fresh scan
+    }
+
+    // 3. In-flight deduplication so 100 phones scanning identical item trigger only 1 upstream run
+    const existingFlight = inFlightScans.get(serverCacheKey);
+    if (existingFlight) {
+      const sharedResult = await existingFlight;
+      const sharedAi = sharedResult.aiAssessment as { verdict?: string; scamId?: string } | null;
+      const sharedScamId = sharedAi?.scamId || fallbackDeterministic.scamId;
+      const isThreat = sharedAi?.verdict === 'Potentially Fraudulent' || sharedAi?.verdict === 'Suspicious';
+      void recordTrafficStat({ isThreat, isCacheHit: true });
+      const count = await getScamDnaHitCount(sharedScamId);
+      res.json({
+        ...sharedResult,
+        cacheHit: true,
+        scanCount: 2,
+        threatFeedMatches,
+        scamDna: { scamId: sharedScamId, count },
+      });
+      return;
+    }
 
     const runFreshScan = withUpstreamConcurrencySlot(async (): Promise<Record<string, unknown>> => {
       const [safeBrowsing, virusTotal, rawWhois, hiveAi, realityDefender] = await Promise.all([
@@ -2520,9 +2634,12 @@ async function startServer() {
           scamRadarCacheHit: false,
           cacheHit: false,
           scamRadarMatches,
+          threatFeedMatches,
           aiStatus: 'fallback',
           modelUsed: null,
-          aiStatusNote: 'Threat Engines + Multilingual Deterministic Engine active.',
+          aiStatusNote: hasFreshLiveFeedEscalation
+            ? `Hard Veto: Matched active malware/phishing indicator in live global threat feed (${liveGlobalFeedMatches.map((m) => m.sourceFeed).join(', ')}).`
+            : 'Threat Engines + Multilingual Deterministic Engine active.',
           safeBrowsing,
           virusTotal,
           whois,
@@ -2580,17 +2697,26 @@ Instructions:
             aiRiskScore: Math.min(8, Math.max(0, Number(parsed.aiRiskScore || 0))),
             highlightedRiskyPhrases: [],
           };
+        } else if (hasFreshLiveFeedEscalation) {
+          parsed = {
+            ...parsed,
+            verdict: 'Potentially Fraudulent',
+            aiRiskScore: Math.max(92, Number(parsed.aiRiskScore || 0)),
+          };
         }
 
         return {
           scamRadarCacheHit: false,
           cacheHit: false,
           scamRadarMatches,
+          threatFeedMatches,
           aiStatus: 'active',
           modelUsed: null,
-          aiStatusNote: usedFallbackModel
-            ? 'Verified by Neural Semantic Triage (Fast Core) + Veridex Defense Subsystems'
-            : 'Verified by Neural Semantic Triage + Veridex Defense Subsystems',
+          aiStatusNote: hasFreshLiveFeedEscalation
+            ? `Hard Veto: Matched active malware/phishing indicator in live global threat feed (${liveGlobalFeedMatches.map((m) => m.sourceFeed).join(', ')}).`
+            : usedFallbackModel
+              ? 'Verified by Neural Semantic Triage (Fast Core) + Veridex Defense Subsystems'
+              : 'Verified by Neural Semantic Triage + Veridex Defense Subsystems',
           safeBrowsing,
           virusTotal,
           whois,
@@ -2614,9 +2740,12 @@ Instructions:
           scamRadarCacheHit: false,
           cacheHit: false,
           scamRadarMatches,
+          threatFeedMatches,
           aiStatus: 'error',
           modelUsed: null,
-          aiStatusNote: `Neural Semantic Triage fallback active (${cleanMsg}); deterministic subsystems completed verdict.`,
+          aiStatusNote: hasFreshLiveFeedEscalation
+            ? `Hard Veto: Matched active malware/phishing indicator in live global threat feed (${liveGlobalFeedMatches.map((m) => m.sourceFeed).join(', ')}).`
+            : `Neural Semantic Triage fallback active (${cleanMsg}); deterministic subsystems completed verdict.`,
           safeBrowsing,
           virusTotal,
           whois,
@@ -2630,47 +2759,88 @@ Instructions:
     inFlightScans.set(serverCacheKey, runFreshScan);
     try {
       const resultPayload = await runFreshScan;
-      if (resultPayload.aiStatus === 'active' || resultPayload.aiStatus === 'fallback') {
+      const freshAi = resultPayload.aiAssessment as { verdict?: string; scamId?: string; aiRiskScore?: number } | null;
+      const effectiveScamId = freshAi?.scamId || fallbackDeterministic.scamId;
+      const effectiveRiskScore = computeServerEffectiveRiskScore({
+        deterministicScore: fallbackDeterministic.breakdown.totalScore,
+        aiAssessment: freshAi,
+        safeBrowsingFlagged: Boolean((resultPayload.safeBrowsing as { flaggedUrls?: unknown[] } | undefined)?.flaggedUrls?.length),
+        virusTotalFlagged: Boolean(
+          (resultPayload.virusTotal as { fileFlagged?: boolean; maliciousCount?: number; flaggedUrls?: unknown[] } | undefined)?.fileFlagged ||
+            Number((resultPayload.virusTotal as { maliciousCount?: number } | undefined)?.maliciousCount || 0) > 0 ||
+            (resultPayload.virusTotal as { flaggedUrls?: unknown[] } | undefined)?.flaggedUrls?.length
+        ),
+        whoisIsFreshDomain: Boolean((resultPayload.whois as { isFreshDomain?: boolean } | undefined)?.isFreshDomain),
+        hiveFlagged: Boolean((resultPayload.hiveAi as { flagged?: boolean } | undefined)?.flagged),
+        realityDefenderFlagged: Boolean((resultPayload.realityDefender as { flagged?: boolean } | undefined)?.flagged),
+        liveGlobalFeedMatched: hasFreshLiveFeedEscalation,
+        isCleanAllowlisted: isCleanAllowlistedPayload,
+      });
+
+      const effectiveVerdict = isCleanAllowlistedPayload
+        ? 'Safe'
+        : effectiveRiskScore >= 75 || freshAi?.verdict === 'Potentially Fraudulent' || hasFreshLiveFeedEscalation
+          ? 'Potentially Fraudulent'
+          : effectiveRiskScore >= 28 || freshAi?.verdict === 'Suspicious'
+            ? 'Suspicious'
+            : fallbackDeterministic.verdict;
+
+      if (
+        resultPayload.aiStatus === 'active' ||
+        resultPayload.aiStatus === 'fallback' ||
+        hasFreshLiveFeedEscalation
+      ) {
         if (serverVerdictMemoryCache.size > 1500) {
           const oldest = serverVerdictMemoryCache.keys().next().value;
           if (oldest) serverVerdictMemoryCache.delete(oldest);
         }
         serverVerdictMemoryCache.set(serverCacheKey, {
           payload: resultPayload,
-          expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+          riskScore: effectiveRiskScore,
+          scanCount: 1,
+          expiresAt: Date.now() + VERDICT_CACHE_TTL_MS,
         });
-        const nowIso = new Date().toISOString();
         getAppDb()
           .then((db) =>
-            db.execute({
-              sql: `INSERT OR REPLACE INTO verdict_cache (cache_key, sha256, lang, payload_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)`,
-              args: [
-                serverCacheKey,
-                canonicalBodyHash,
-                cleanUiLang,
-                JSON.stringify(resultPayload),
-                nowIso,
-                nowIso,
-              ],
+            storeCachedVerdictInDb(db, {
+              cacheKey: serverCacheKey,
+              sha256: canonicalBodyHash,
+              lang: cleanUiLang,
+              payload: resultPayload,
+              verdictSummary: {
+                verdict: effectiveVerdict,
+                scamId: effectiveScamId,
+                riskScore: effectiveRiskScore,
+                channel: cleanChannel,
+              },
             })
           )
           .catch(() => {});
       }
 
-      const freshAiVerdict = (resultPayload.aiAssessment as { verdict?: string; scamId?: string } | null)?.verdict;
-      const effectiveScamId =
-        (resultPayload.aiAssessment as { scamId?: string } | null)?.scamId ||
-        analyzeThreatDeterministic(cleanContent, 'Auto').scamId;
+      if (effectiveRiskScore >= 65 && !isCleanAllowlistedPayload) {
+        void recordAnonymizedThreatArtifacts(getAppDb, {
+          riskScore: effectiveRiskScore,
+          scamId: effectiveScamId,
+          text: cleanContent,
+          urls: urlList,
+          fileName: cleanFileName,
+          fileSha256: cleanSha256,
+          apkPackageName: cleanApkPkg,
+          apkCertSha256: cleanApkCertSha,
+        });
+      }
+
       const scamDnaCount = await recordScamDnaHit(effectiveScamId);
-      const isThreat =
-        freshAiVerdict === 'Potentially Fraudulent' ||
-        freshAiVerdict === 'Suspicious' ||
-        Boolean((resultPayload.safeBrowsing as { flaggedUrls?: unknown[] } | undefined)?.flaggedUrls?.length) ||
-        Boolean((resultPayload.virusTotal as { maliciousCount?: number; fileFlagged?: boolean } | undefined)?.fileFlagged) ||
-        Number((resultPayload.virusTotal as { maliciousCount?: number } | undefined)?.maliciousCount || 0) > 0;
+      const isThreat = effectiveVerdict === 'Potentially Fraudulent' || effectiveVerdict === 'Suspicious';
       void recordTrafficStat({ isThreat, isCacheHit: false });
-      res.json({ ...resultPayload, scamDna: { scamId: effectiveScamId, count: scamDnaCount } });
+      res.json({
+        ...resultPayload,
+        cacheHit: false,
+        scanCount: 1,
+        threatFeedMatches,
+        scamDna: { scamId: effectiveScamId, count: scamDnaCount },
+      });
     } finally {
       inFlightScans.delete(serverCacheKey);
     }
@@ -3649,6 +3819,7 @@ RESPONSE STYLE:
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Veridex Shield server listening on http://0.0.0.0:${PORT}`);
+    startThreatFeedScheduler(getAppDb);
   });
 }
 
