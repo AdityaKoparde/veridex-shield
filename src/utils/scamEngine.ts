@@ -1,5 +1,5 @@
-import type { ApkInspectionResult, MediaMetadataSummary, ParsedUpiUri } from './binaryForensics';
-import { parseUpiPaymentUri } from './binaryForensics';
+import type { ApkInspectionResult, MediaMetadataSummary, ParsedUpiUri } from './binaryForensics.ts';
+import { parseUpiPaymentUri } from './binaryForensics.ts';
 
 export type AnalysisChannel =
   | 'Auto'

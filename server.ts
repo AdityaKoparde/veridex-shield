@@ -13,7 +13,7 @@ import {
   getLocalizedRefusal,
   isOffScopeChatQuery,
   type LatestScanContext,
-} from './src/utils/chatSupport';
+} from './src/utils/chatSupport.ts';
 import {
   MAX_QUERY_SUMMARY_LENGTH,
   REVIEWS_PAGE_SIZE,
@@ -27,28 +27,28 @@ import {
   type TursoStorageStats,
   type UserReview,
   type UserScanSummaryRow,
-} from './src/utils/reviews';
+} from './src/utils/reviews.ts';
 import {
   analyzeThreatDeterministic,
   extractUrlsFromText,
   isAllowlistedHost,
   parseDomainParts,
   parseUrlIndicator,
-} from './src/utils/scamEngine';
+} from './src/utils/scamEngine.ts';
 import {
   buildCanonicalAttestationPayload,
   isValidLedgerId,
   normalizeLedgerId,
   type SignedVerdictPayload,
-} from './src/utils/verdictVerification';
-import type { SupportedLanguage } from './src/data/veridexData';
-import { parseEd25519PrivateKeyInput } from './server/ed25519KeyParser';
+} from './src/utils/verdictVerification.ts';
+import type { SupportedLanguage } from './src/data/veridexData.ts';
+import { parseEd25519PrivateKeyInput } from './server/ed25519KeyParser.ts';
 import {
   getThreatPulseSnapshot,
   matchThreatFeedIndicators,
   recordAnonymizedThreatArtifacts,
   startThreatFeedScheduler,
-} from './server/threatFeeds';
+} from './server/threatFeeds.ts';
 import {
   VERDICT_CACHE_TTL_MS,
   computeServerEffectiveRiskScore,
@@ -56,7 +56,7 @@ import {
   incrementCachedVerdictScanCount,
   lookupCachedVerdictInDb,
   storeCachedVerdictInDb,
-} from './server/verdictCache';
+} from './server/verdictCache.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -188,7 +188,7 @@ function extractBearerToken(req: Request): string {
   return header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
 }
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, '.veridex-data');
 const ADMIN_CRED_FILE = path.join(DATA_DIR, 'admin-cred.json');
 const ADMIN_STORE_FILE = path.join(DATA_DIR, 'admin-store.json');

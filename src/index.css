@@ -1,14 +1,15 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-display: "Newsreader", "Plus Jakarta Sans", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Kannada", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Bengali", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
 @theme static {
-  /* Examination Bench Typography & Radii (Phase 1 namespace) */
-  --font-vx-sans: "Inter", "Noto Sans Devanagari", "Noto Sans Kannada", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Bengali", system-ui, sans-serif;
+  /* Examination Bench Typography & Radii */
+  --font-vx-display: "Newsreader", "Plus Jakarta Sans", Georgia, serif;
+  --font-vx-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Kannada", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Bengali", system-ui, sans-serif;
   --font-vx-mono: "JetBrains Mono", ui-monospace, monospace;
   --radius-vx-control: 8px;
   --radius-vx-panel: 14px;
@@ -41,6 +42,8 @@
 :root {
   --vx-border-hairline: rgba(148, 163, 184, 0.16);
   --vx-border-casefile: rgba(16, 24, 40, 0.14);
+  --vx-safe-top: env(safe-area-inset-top, 0px);
+  --vx-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 @layer base {
@@ -48,25 +51,46 @@
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     color-scheme: dark;
-    background-color: #060b19;
+    background-color: #05080F;
+    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   body {
-    background-color: #060b19;
-    background-image:
-      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(0, 240, 255, 0.08), transparent 70%),
-      radial-gradient(ellipse 60% 40% at 95% 15%, rgba(255, 46, 99, 0.05), transparent 65%);
+    background-color: #05080F;
+    background-image: radial-gradient(ellipse 75% 40% at 50% -12%, rgba(125, 178, 255, 0.05), transparent 70%);
+    color: #E8EEF7;
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-x: clip;
   }
 
-  h1, h2, h3, h4, .font-display {
+  h1, .font-display {
     font-family: var(--font-display);
     text-wrap: balance;
+  }
+
+  h2, h3, h4 {
+    font-family: var(--font-sans);
+    text-wrap: balance;
+  }
+
+  header.sticky {
+    padding-top: env(safe-area-inset-top, 0px);
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.vx-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.vx-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* Examination Bench Material Surfaces (.vx-*) */
@@ -129,35 +153,38 @@
 
 :is([lang="kn"], [lang="hi"], [lang="ta"], [lang="te"], [lang="mr"], [lang="bn"])
   :where(h1, h2, h3, h4, h5, h6, p, span, a, button, label, li, td, th, div, input, textarea, select) {
+  font-family: var(--font-vx-sans);
   line-height: 1.65;
   letter-spacing: normal;
   text-transform: none;
 }
 
+:is([lang="kn"], [lang="hi"], [lang="ta"], [lang="te"], [lang="mr"], [lang="bn"]) .font-mono {
+  font-family: var(--font-vx-mono);
+}
+
 .hud-card {
-  background: rgba(11, 19, 43, 0.72);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: #0B1120;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: #E8EEF7;
 }
 
 .hud-card-elevated {
-  background: rgba(13, 23, 51, 0.85);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(0, 240, 255, 0.18);
+  background: #111A2E;
+  border: 1px solid rgba(125, 178, 255, 0.28);
+  color: #E8EEF7;
 }
 
 .hud-input {
-  background: rgba(6, 11, 25, 0.8);
+  background: #05080F;
   border: 1px solid rgba(148, 163, 184, 0.2);
-  color: #f1f5f9;
+  color: #E8EEF7;
 }
 
 .hud-input:focus {
-  border-color: rgba(0, 240, 255, 0.65);
+  border-color: #7DB2FF;
   outline: none;
-  box-shadow: 0 0 0 2px rgba(0, 240, 255, 0.12);
+  box-shadow: 0 0 0 2px rgba(125, 178, 255, 0.16);
 }
 
 @keyframes scan-sweep {

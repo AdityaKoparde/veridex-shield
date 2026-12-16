@@ -1,4 +1,4 @@
-import type { AnalysisChannel, ThreatVerdict } from '../utils/scamEngine';
+import type { AnalysisChannel, ThreatVerdict } from '../utils/scamEngine.ts';
 
 export interface SamplePreset {
   id: string;

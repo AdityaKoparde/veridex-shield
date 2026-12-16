@@ -6,8 +6,8 @@ import {
   parseDomainParts,
   RESOLUTION_BLUEPRINTS,
   type ScamTaxonomyId,
-} from '../src/utils/scamEngine';
-import { parseUpiPaymentUri } from '../src/utils/binaryForensics';
+} from '../src/utils/scamEngine.ts';
+import { parseUpiPaymentUri } from '../src/utils/binaryForensics.ts';
 
 export type ThreatFeedSource = 'OpenPhish' | 'URLhaus' | 'PhishingDatabase' | 'VeridexCommunity';
 export type ThreatIndicatorType = 'url' | 'domain' | 'apk_package' | 'file_sha256' | 'upi_vpa';

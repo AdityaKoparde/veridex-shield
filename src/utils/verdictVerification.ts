@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import type { ThreatVerdict } from './scamEngine';
+import type { ThreatVerdict } from './scamEngine.ts';
 
 export interface SignedVerdictPayload {
   ledgerId: string;

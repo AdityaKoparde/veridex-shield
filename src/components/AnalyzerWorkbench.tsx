@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Lock,
   PhoneCall,
   ScanSearch,
   ShieldAlert,
@@ -48,6 +49,7 @@ import {
 import { getCachedVerdictFirestore, saveCachedVerdictFirestore } from '../firebase';
 import { trackScanEvent } from '../utils/analytics';
 import { sanitizeSafeHref } from '../utils/urlSanitizer';
+import { scrubSensitivePII } from '../utils/privacy';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
   drawWhatsAppWarningCardPng,
@@ -58,8 +60,8 @@ import {
 import { CaseFileForensicSections } from './CaseFileForensicSections';
 import { buildCaseFilePdfPayload } from './forensicEvidenceModel';
 import { ForensicPrintModal, type ForensicDossierPrintData } from './ForensicPrintModal';
+import { HomeShowcaseSection } from './HomeShowcaseSection';
 import { LiveThreatPulseWidget } from './LiveThreatPulseWidget';
-import { SampleAuditAndSolutions } from './SampleAuditAndSolutions';
 import { ScanProgressBench } from './ScanProgressBench';
 import {
   BrushedTitaniumShieldSvg,
@@ -215,6 +217,16 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [sharedNotice, setSharedNotice] = useState(false);
   const [pulseRefreshTick, setPulseRefreshTick] = useState(0);
+  const [piiScrubEnabled, setPiiScrubEnabled] = useState<boolean>(true);
+  const [lastPiiScrubSummary, setLastPiiScrubSummary] = useState<{
+    maskedCount: number;
+    types: string[];
+  } | null>(null);
+
+  const livePiiPreview = React.useMemo(
+    () => (piiScrubEnabled && inputText ? scrubSensitivePII(inputText) : null),
+    [piiScrubEnabled, inputText]
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -366,14 +378,25 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     overrideFileName?: string
   ) => {
     if (analyzingRef.current) return;
-    const textToAnalyze = (overrideText ?? inputText).trim();
+    const rawTextToAnalyze = (overrideText ?? inputText).trim();
     const chosenChannel = overrideChannel ?? channel;
     const activeFileName = overrideFileName !== undefined ? overrideFileName : uploadedFileName;
 
-    if (!textToAnalyze && !uploadedMediaBase64 && !fileSha256) {
+    if (!rawTextToAnalyze && !uploadedMediaBase64 && !fileSha256) {
       setErrorMsg(t('scanner.errEmpty'));
       return;
     }
+
+    const scrubOutcome =
+      piiScrubEnabled && rawTextToAnalyze
+        ? scrubSensitivePII(rawTextToAnalyze)
+        : { scrubbedText: rawTextToAnalyze, maskedCount: 0, types: [] };
+    const textToAnalyze = scrubOutcome.scrubbedText;
+    setLastPiiScrubSummary(
+      scrubOutcome.maskedCount > 0
+        ? { maskedCount: scrubOutcome.maskedCount, types: scrubOutcome.types }
+        : null
+    );
 
     analyzingRef.current = true;
     setErrorMsg('');
@@ -1026,6 +1049,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     setApkInspection(null);
     setMediaMetadata(null);
     setErrorMsg('');
+    setLastPiiScrubSummary(null);
     setScanPhase('idle');
     setScanStage(1);
     setScanDurationMs(null);
@@ -1263,6 +1287,76 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                     placeholder={t('scanner.placeholder')}
                     className="w-full min-h-[88px] sm:min-h-[112px] rounded-xl border border-[rgba(148,163,184,0.16)] bg-[#05080F] px-3.5 py-3 text-sm text-[#E8EEF7] placeholder:text-[#8A94A6]/75 focus:border-[#7DB2FF] focus:outline-none focus:ring-2 focus:ring-[#7DB2FF]/20 transition-colors resize-y"
                   />
+                </div>
+
+                {/* Client-Side Zero-Leak Privacy Telemetry Bar */}
+                <div
+                  data-testid="pii-telemetry-bar"
+                  className="rounded-xl border border-[rgba(148,163,184,0.16)] bg-[#0B1120] px-3 py-2 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={piiScrubEnabled}
+                      data-testid="pii-scrub-toggle"
+                      onClick={() => {
+                        setPiiScrubEnabled((prev) => !prev);
+                        setLastPiiScrubSummary(null);
+                      }}
+                      className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3 py-2 font-mono text-[11px] font-semibold transition-colors ${
+                        piiScrubEnabled
+                          ? 'border-[rgba(125,178,255,0.45)] bg-[rgba(125,178,255,0.12)] text-[#7DB2FF] hover:bg-[rgba(125,178,255,0.2)]'
+                          : 'border-[rgba(148,163,184,0.24)] bg-[#05080F] text-[#8A94A6] hover:text-[#E8EEF7]'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {piiScrubEnabled
+                          ? 'Local PII Scrub: ON (On-Device)'
+                          : 'Local PII Scrub: OFF'}
+                      </span>
+                    </button>
+
+                    <span className="font-mono text-[11px] text-[#8A94A6] tracking-wide">
+                      Zero-Retention RAM Scan · Ed25519 Signed
+                    </span>
+                  </div>
+
+                  {piiScrubEnabled &&
+                    (lastPiiScrubSummary && lastPiiScrubSummary.maskedCount > 0 ? (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        data-testid="pii-scrub-badge"
+                        className="flex flex-wrap items-center gap-2 rounded-lg border border-[rgba(125,178,255,0.32)] bg-[#05080F] px-3 py-1.5 font-mono text-[11px] text-[#7DB2FF]"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {lastPiiScrubSummary.maskedCount}{' '}
+                          {lastPiiScrubSummary.maskedCount === 1
+                            ? 'sensitive token'
+                            : 'sensitive tokens'}{' '}
+                          masked locally before upload ({lastPiiScrubSummary.types.join(', ')})
+                        </span>
+                      </div>
+                    ) : livePiiPreview && livePiiPreview.maskedCount > 0 ? (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        data-testid="pii-scrub-preview"
+                        className="flex flex-wrap items-center gap-2 rounded-lg border border-[rgba(125,178,255,0.25)] bg-[#05080F] px-3 py-1.5 font-mono text-[11px] text-[#7DB2FF]"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {livePiiPreview.maskedCount}{' '}
+                          {livePiiPreview.maskedCount === 1
+                            ? 'sensitive token'
+                            : 'sensitive tokens'}{' '}
+                          will be masked locally before upload ({livePiiPreview.types.join(', ')})
+                        </span>
+                      </div>
+                    ) : null)}
                 </div>
 
                 {/* Drag & Drop / File Attachment Bar */}
@@ -1695,8 +1789,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       {/* Live Threat Intelligence Pulse Widget */}
       <LiveThreatPulseWidget refreshTrigger={pulseRefreshTick} />
 
-      {/* Interactive Sample Case Dossier & Who Veridex Protects */}
-      <SampleAuditAndSolutions
+      {/* Interactive Sample Case Dossier, Data Protection Architecture & Who Veridex Protects */}
+      <HomeShowcaseSection
         sampleOpen={sampleOpen}
         onToggleSample={onToggleSample}
         sampleSectionRef={sampleSectionRef}

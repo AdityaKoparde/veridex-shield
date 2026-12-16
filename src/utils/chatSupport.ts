@@ -1,5 +1,5 @@
-import type { SupportedLanguage } from '../data/veridexData';
-import type { DeterministicAnalysisResult, ScamTaxonomyId } from './scamEngine';
+import type { SupportedLanguage } from '../data/veridexData.ts';
+import type { DeterministicAnalysisResult, ScamTaxonomyId } from './scamEngine.ts';
 
 export interface LatestScanContext {
   verdict: string;
