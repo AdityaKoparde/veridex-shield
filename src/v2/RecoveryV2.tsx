@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Clock,
   Copy,
@@ -75,6 +77,7 @@ export const RecoveryV2: React.FC<RecoveryV2Props> = ({ onBackToScanner }) => {
   const [activeScriptTab, setActiveScriptTab] = useState<CopySlot>('call');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletedBanner, setDeletedBanner] = useState(false);
+  const [laterStepsOpen, setLaterStepsOpen] = useState(false);
 
   // Live elapsed timer tick (local clock only, zero network calls)
   useEffect(() => {
@@ -580,7 +583,7 @@ export const RecoveryV2: React.FC<RecoveryV2Props> = ({ onBackToScanner }) => {
         </div>
       </section>
 
-      {/* 10 Step Cards (To do / Done + Official Source Link + Last Verified Date) */}
+      {/* 10 Step Cards (Focus Mode: Steps 1-3 expanded, Steps 4-10 collapsed accordion) */}
       <section aria-labelledby="recovery-checklist-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2
@@ -594,8 +597,12 @@ export const RecoveryV2: React.FC<RecoveryV2Props> = ({ onBackToScanner }) => {
           </span>
         </div>
 
-        <ol className="space-y-3">
-          {RECOVERY_STEP_DEFINITIONS.map((def) => {
+        {(() => {
+          const immediateSteps = RECOVERY_STEP_DEFINITIONS.filter((d) => d.id <= 3);
+          const laterSteps = RECOVERY_STEP_DEFINITIONS.filter((d) => d.id >= 4);
+          const laterDoneCount = laterSteps.filter((d) => caseState.steps[d.id] === 'done').length;
+
+          const renderStepCard = (def: (typeof RECOVERY_STEP_DEFINITIONS)[number]) => {
             const copy = pack.steps[def.id];
             const isDone = caseState.steps[def.id] === 'done';
             return (
@@ -679,8 +686,49 @@ export const RecoveryV2: React.FC<RecoveryV2Props> = ({ onBackToScanner }) => {
                 </div>
               </li>
             );
-          })}
-        </ol>
+          };
+
+          return (
+            <div className="space-y-3">
+              {/* Immediate First-Call Steps (1-3 Expanded by Default) */}
+              <ol className="space-y-3">{immediateSteps.map(renderStepCard)}</ol>
+
+              {/* Collapsed Accordion for Later Steps (4-10) */}
+              <div className="rounded-[8px] border border-[rgba(148,163,184,0.2)] bg-[#0B1120] overflow-hidden">
+                <button
+                  type="button"
+                  data-testid="recovery-later-steps-toggle"
+                  aria-expanded={laterStepsOpen}
+                  aria-controls="recovery-later-steps-panel"
+                  onClick={() => setLaterStepsOpen((prev) => !prev)}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left text-sm font-semibold text-[#E8EEF7] hover:bg-[#111A2E] transition-colors"
+                >
+                  <span className="min-w-0">Later steps (after your call) — 7 steps</span>
+                  <span className="inline-flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[11px] text-[#8A94A6] tabular-nums">
+                      {laterDoneCount} / {laterSteps.length}
+                    </span>
+                    {laterStepsOpen ? (
+                      <ChevronUp className="h-4 w-4 text-[#7DB2FF]" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-[#7DB2FF]" aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+
+                {laterStepsOpen && (
+                  <div
+                    id="recovery-later-steps-panel"
+                    data-testid="recovery-later-steps-panel"
+                    className="border-t border-[rgba(148,163,184,0.16)] p-3 sm:p-4 bg-[#05080F]/60"
+                  >
+                    <ol className="space-y-3">{laterSteps.map(renderStepCard)}</ol>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Calm Footer Notice: Not Legal Advice */}

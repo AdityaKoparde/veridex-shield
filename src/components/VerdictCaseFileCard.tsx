@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -49,26 +49,88 @@ interface VerdictCaseFileCardProps {
   onNewCheck: () => void;
   onOpenVerifyLedger?: (ledgerId: string) => void;
   onOpenRecovery?: () => void;
+  quickActionBar?: React.ReactNode;
   forensicAppendix?: React.ReactNode;
 }
 
 function CaseFileRiskMeter({
+  caseKey,
   score,
   inkColor,
   outOf100Label,
 }: {
+  caseKey: string;
   score: number;
   inkColor: string;
   outOf100Label: string;
 }) {
   const radius = 38;
   const circumference = 2 * Math.PI * radius;
-  const clamped = Math.max(0, Math.min(100, score));
-  const dashOffset = circumference - (clamped / 100) * circumference;
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const [animatedValue, setAnimatedValue] = useState<number>(() => {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return clamped;
+    }
+    return 0;
+  });
+  const [pulseActive, setPulseActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion) {
+      setAnimatedValue(clamped);
+      setPulseActive(false);
+      return;
+    }
+
+    setPulseActive(false);
+    setAnimatedValue(0);
+
+    let rafId = 0;
+    const durationMs = clamped <= 15 ? 420 : 720;
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const current = clamped * eased;
+      setAnimatedValue(current);
+
+      if (progress < 1) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        setAnimatedValue(clamped);
+        setPulseActive(true);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [caseKey, clamped]);
+
+  const displayScore = Math.round(animatedValue);
+  const dashOffset = circumference - (animatedValue / 100) * circumference;
+  const isCounting = displayScore < clamped;
 
   return (
     <div
-      className="relative flex h-24 w-24 shrink-0 items-center justify-center rounded-sm border border-[rgba(16,24,40,0.12)] bg-white/70"
+      data-testid="casefile-risk-meter"
+      data-pulse-active={pulseActive ? 'true' : 'false'}
+      style={{ '--vx-pulse-ink': inkColor } as React.CSSProperties}
+      className={`relative flex h-24 w-24 shrink-0 items-center justify-center rounded-sm border border-[rgba(16,24,40,0.12)] bg-white/70 transition-colors ${
+        pulseActive ? 'vx-meter-pulse' : ''
+      }`}
       aria-label={`Risk score ${clamped} ${outOf100Label}`}
     >
       <svg className="h-20 w-20 -rotate-90" viewBox="0 0 92 92" aria-hidden="true">
@@ -90,12 +152,22 @@ function CaseFileRiskMeter({
           strokeLinecap="butt"
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
-          style={{ transition: 'stroke-dashoffset 0.35s ease' }}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="font-mono text-2xl font-bold leading-none text-[#101828] tabular-nums">
-          {clamped}
+        <span
+          data-testid="casefile-risk-score"
+          style={
+            {
+              '--vx-pulse-ink': inkColor,
+              color: isCounting ? inkColor : undefined,
+            } as React.CSSProperties
+          }
+          className={`font-mono text-2xl font-bold leading-none tabular-nums transition-colors duration-200 ${
+            pulseActive ? 'vx-score-pulse' : isCounting ? '' : 'text-[#101828]'
+          }`}
+        >
+          {displayScore}
         </span>
         <span className="mt-1 font-mono text-[9px] font-semibold uppercase tracking-wider text-[#475467]">
           / 100
@@ -146,6 +218,7 @@ export const VerdictCaseFileCard: React.FC<VerdictCaseFileCardProps> = ({
   onNewCheck,
   onOpenVerifyLedger,
   onOpenRecovery,
+  quickActionBar,
   forensicAppendix,
 }) => {
   const presentation = resolveCaseFilePresentation(
@@ -221,6 +294,7 @@ export const VerdictCaseFileCard: React.FC<VerdictCaseFileCardProps> = ({
       <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center sm:items-start gap-x-4 sm:gap-x-5 gap-y-3">
         <div className="sm:row-span-2 shrink-0">
           <CaseFileRiskMeter
+            caseKey={entry.id}
             score={entry.riskScore}
             inkColor={presentation.inkColor}
             outOf100Label={outOf100Label}
@@ -262,6 +336,8 @@ export const VerdictCaseFileCard: React.FC<VerdictCaseFileCardProps> = ({
           {localizedSummary}
         </p>
       </div>
+
+      {quickActionBar}
 
       {/* Top Plain-English Reasons + Community Intel & Scam DNA */}
       {(topReasons.length > 0 ||

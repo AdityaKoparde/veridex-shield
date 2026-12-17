@@ -14,6 +14,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   query,
   serverTimestamp,
   setDoc,
@@ -22,12 +23,31 @@ import {
   addDoc,
   where,
   writeBatch,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import type { AnalysisChannel, ThreatVerdict } from './utils/scamEngine';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreInstance(): Firestore {
+  if (typeof window === 'undefined') {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -85,17 +105,23 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
+let connectionTestPromise: Promise<boolean> | null = null;
+
+export function testConnection(): Promise<boolean> {
+  if (connectionTestPromise) return connectionTestPromise;
+  connectionTestPromise = (async () => {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+        return false;
+      }
+      return true;
     }
-    return true;
-  }
+  })();
+  return connectionTestPromise;
 }
 
 export async function signInWithGoogleOAuth(): Promise<User> {
@@ -129,7 +155,7 @@ export async function upsertUserProfileAndDevice(user: User, preferredLanguage =
 
   let snap;
   try {
-    snap = await getDocFromServer(userRef);
+    snap = await getDoc(userRef);
   } catch (error) {
     if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
     handleFirestoreError(error, OperationType.GET, userPath);
@@ -213,7 +239,7 @@ export async function upsertUserProfileAndDevice(user: User, preferredLanguage =
 
   let devSnap;
   try {
-    devSnap = await getDocFromServer(deviceRef);
+    devSnap = await getDoc(deviceRef);
   } catch (error) {
     if (!auth.currentUser || auth.currentUser.uid !== activeUser.uid) return;
     handleFirestoreError(error, OperationType.GET, devicePath);

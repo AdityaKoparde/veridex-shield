@@ -10,6 +10,7 @@ import {
   Lock,
   PhoneCall,
   ScanSearch,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -224,6 +225,8 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     maskedCount: number;
     types: string[];
   } | null>(null);
+  const [autoScanPendingLabel, setAutoScanPendingLabel] = useState<string | null>(null);
+  const [quickBarCopied, setQuickBarCopied] = useState<string | null>(null);
 
   const livePiiPreview = React.useMemo(
     () => (piiScrubEnabled && inputText ? scrubSensitivePII(inputText) : null),
@@ -233,6 +236,43 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const analyzingRef = useRef<boolean>(false);
+  const autoScanTimerRef = useRef<number | null>(null);
+  const justPastedRef = useRef<boolean>(false);
+  const handleAnalyzeRef = useRef<
+    (overrideText?: string, overrideChannel?: AnalysisChannel, overrideFileName?: string) => Promise<void>
+  >(async () => {});
+
+  const cancelAutoScan = () => {
+    if (autoScanTimerRef.current !== null) {
+      window.clearTimeout(autoScanTimerRef.current);
+      autoScanTimerRef.current = null;
+    }
+    setAutoScanPendingLabel(null);
+  };
+
+  const scheduleAutoScan = (
+    label: string,
+    overrideText?: string,
+    overrideChannel?: AnalysisChannel,
+    overrideFileName?: string
+  ) => {
+    if (analyzingRef.current) return;
+    cancelAutoScan();
+    setAutoScanPendingLabel(label);
+    autoScanTimerRef.current = window.setTimeout(() => {
+      autoScanTimerRef.current = null;
+      setAutoScanPendingLabel(null);
+      void handleAnalyzeRef.current(overrideText, overrideChannel, overrideFileName);
+    }, 600);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (autoScanTimerRef.current !== null) {
+        window.clearTimeout(autoScanTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (sharedInitialInput && sharedInitialInput.trim()) {
@@ -337,14 +377,16 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
         setUploadedMediaMime('');
         setErrorMsg(t('scanner.errTooLarge'));
       } else {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') {
-            setUploadedMediaBase64(reader.result);
-            setUploadedMediaMime(file.type);
-          }
-        };
-        reader.readAsDataURL(file);
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        if (dataUrl) {
+          setUploadedMediaBase64(dataUrl);
+          setUploadedMediaMime(file.type);
+        }
       }
       setChannel('Media / APK');
     } else {
@@ -353,8 +395,22 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
       setUploadedMediaBase64('');
       setUploadedMediaMime('');
     }
+    const nextText = inputText.trim()
+      ? inputText
+      : `Inspecting uploaded file: ${file.name} (${Math.round(file.size / 1024)} KB)`;
     if (!inputText.trim()) {
-      setInputText(`Inspecting uploaded file: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+      setInputText(nextText);
+    }
+
+    const isApkOrScreenshot =
+      file.name.toLowerCase().endsWith('.apk') || file.type.startsWith('image/');
+    if (isApkOrScreenshot && file.size <= MAX_MEDIA_BYTES) {
+      scheduleAutoScan(
+        `Auto-scanning ${file.name}…`,
+        nextText,
+        'Media / APK',
+        file.name
+      );
     }
   };
 
@@ -379,6 +435,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     overrideChannel?: AnalysisChannel,
     overrideFileName?: string
   ) => {
+    cancelAutoScan();
     if (analyzingRef.current) return;
     const rawTextToAnalyze = (overrideText ?? inputText).trim();
     const chosenChannel = overrideChannel ?? channel;
@@ -1220,6 +1277,209 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
     ? getLocalizedVerdictSummary(activeResult.analysis, language, activeResult.aiSummary)
     : '';
 
+  handleAnalyzeRef.current = handleAnalyze;
+
+  const copyQuickBarText = async (tag: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setQuickBarCopied(tag);
+    window.setTimeout(() => {
+      setQuickBarCopied((prev) => (prev === tag ? null : prev));
+    }, 2200);
+  };
+
+  const resolveQuickActionContext = (
+    entry: AnalyzedScanEntry
+  ): 'apk' | 'phishing' | 'financial' => {
+    const scamId = entry.analysis.scamId;
+    const cat = `${scamId} ${entry.scamCategory}`.toLowerCase();
+    const isApk =
+      scamId === 'fake_loan_apk' ||
+      Boolean(entry.apkInspection) ||
+      Boolean(entry.fileName && entry.fileName.toLowerCase().endsWith('.apk')) ||
+      /\bapk\b|malware|trojan|spyware|remote[\s_-]?access/.test(cat);
+    if (isApk) return 'apk';
+
+    const isDigitalArrestOrExtortion =
+      scamId === 'voice_clone_digital_arrest' ||
+      scamId === 'deepfake_sextortion' ||
+      /digital[\s_-]?arrest|voice[\s_-]?clone|extortion|sextortion/.test(cat);
+    if (isDigitalArrestOrExtortion) return 'financial';
+
+    const hasHttpUrl = Boolean(
+      entry.diagnostics?.whoisDomain ||
+        entry.analysis.urlIndicators.length > 0 ||
+        /https?:\/\/[^\s]+/i.test(entry.inputPreview)
+    );
+    const isUpiCollect = /upi:\/\/pay/i.test(entry.inputPreview);
+    if (isUpiCollect) return 'financial';
+
+    const isPhishingUrl =
+      entry.channel === 'URL' ||
+      scamId === 'viral_whatsapp_referral' ||
+      (hasHttpUrl &&
+        /phish|url|domain|kyc|typosquat|impersonation|spoof|referral|link/.test(cat));
+    if (isPhishingUrl) return 'phishing';
+
+    return 'financial';
+  };
+
+  const buildTwoLineCallScript = (entry: AnalyzedScanEntry): string =>
+    [
+      `I am reporting a suspected ${entry.analysis.scamLabel} incident (Case ${entry.ledgerId}, risk ${entry.riskScore}/100) and need an urgent fraud hold / complaint ID.`,
+      `Primary evidence hash: ${entry.sha256.slice(0, 16)}…; please log this immediately and share my reference number.`,
+    ].join('\n');
+
+  const buildRegistrarAbuseReport = (entry: AnalyzedScanEntry): string => {
+    const urlMatch = entry.inputPreview.match(/https?:\/\/[^\s]+/i);
+    const targetUrl =
+      urlMatch?.[0] || entry.diagnostics?.whoisDomain || entry.inputPreview.slice(0, 160);
+    const abuseTo = entry.diagnostics?.whoisAbuseEmail
+      ? `To: ${entry.diagnostics.whoisAbuseEmail} (${entry.diagnostics?.whoisRegistrarName || 'Registrar Abuse Desk'})`
+      : 'To: Registrar Abuse Desk';
+    return [
+      abuseTo,
+      `Subject: Urgent Phishing Takedown Request — ${targetUrl}`,
+      `Case ID: ${entry.ledgerId} | Verdict: ${entry.verdict} (${entry.riskScore}/100) | Category: ${entry.analysis.scamLabel}`,
+      `Suspicious URL / Domain: ${targetUrl}`,
+      `Key Findings: ${entry.reasons.slice(0, 3).join('; ')}`,
+      `Evidence SHA-256: ${entry.sha256}`,
+      `Please suspend this malicious domain / phishing endpoint immediately.`,
+    ].join('\n');
+  };
+
+  const renderVerdictQuickActionBar = (entry: AnalyzedScanEntry): React.ReactNode => {
+    if (entry.verdict === 'Safe') return null;
+    const context = resolveQuickActionContext(entry);
+    const primaryBtnCls =
+      'inline-flex min-h-[44px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-sm bg-[#B3122F] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#991028] transition-colors whitespace-nowrap';
+    const secondaryBtnCls =
+      'inline-flex min-h-[44px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-sm border border-[#1D5FBF] bg-[#1D5FBF] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#174E9E] transition-colors whitespace-nowrap';
+    const outlineBtnCls =
+      'inline-flex min-h-[44px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-sm border border-[rgba(16,24,40,0.28)] bg-white px-3.5 py-2 text-xs font-bold text-[#101828] hover:border-[#1D5FBF] hover:text-[#1D5FBF] transition-colors whitespace-nowrap';
+
+    return (
+      <div
+        data-testid="verdict-quick-action-bar"
+        data-context={context}
+        aria-label="Immediate 1-tap response actions"
+        className="flex flex-wrap items-center gap-2 pt-1"
+      >
+        {context === 'financial' && (
+          <>
+            <a href="tel:1930" data-testid="quick-action-call-1930" className={primaryBtnCls}>
+              <PhoneCall className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Call 1930</span>
+            </a>
+            <button
+              type="button"
+              data-testid="quick-action-copy-script"
+              onClick={() => copyQuickBarText('script', buildTwoLineCallScript(entry))}
+              className={secondaryBtnCls}
+            >
+              {quickBarCopied === 'script' ? (
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {quickBarCopied === 'script' ? 'Copied Script' : 'Copy 2-Line Call Script'}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="quick-action-save-pdf"
+              onClick={handleDownloadActivePdf}
+              className={outlineBtnCls}
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Save Proof PDF</span>
+            </button>
+          </>
+        )}
+
+        {context === 'phishing' && (
+          <>
+            <button
+              type="button"
+              data-testid="quick-action-copy-abuse"
+              onClick={() => copyQuickBarText('abuse', buildRegistrarAbuseReport(entry))}
+              className={secondaryBtnCls}
+            >
+              {quickBarCopied === 'abuse' ? (
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {quickBarCopied === 'abuse' ? 'Copied Abuse Notice' : 'Copy Registrar Abuse'}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="quick-action-share-card"
+              onClick={handleDownloadWhatsAppCard}
+              className={outlineBtnCls}
+            >
+              <Share2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Share Alert Card</span>
+            </button>
+            <button
+              type="button"
+              data-testid="quick-action-save-pdf"
+              onClick={handleDownloadActivePdf}
+              className={outlineBtnCls}
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Save Proof PDF</span>
+            </button>
+          </>
+        )}
+
+        {context === 'apk' && (
+          <>
+            <a href="tel:1930" data-testid="quick-action-call-1930" className={primaryBtnCls}>
+              <PhoneCall className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Call 1930</span>
+            </a>
+            <button
+              type="button"
+              data-testid="quick-action-copy-summary"
+              onClick={() => copyQuickBarText('summary', buildIncidentSummaryText(entry))}
+              className={secondaryBtnCls}
+            >
+              {quickBarCopied === 'summary' ? (
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{quickBarCopied === 'summary' ? 'Copied Summary' : 'Copy Summary'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="quick-action-save-pdf"
+              onClick={handleDownloadActivePdf}
+              className={outlineBtnCls}
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Save Proof PDF</span>
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-8">
       {/* Examination Bench Hero: 65% Multi-Modal Workbench / 35% Shield Mount (>= 1200px) */}
@@ -1285,11 +1545,57 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
                     id="veridex-input"
                     rows={3}
                     value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
+                    onChange={(e) => {
+                      setInputText(e.target.value);
+                      if (justPastedRef.current) {
+                        justPastedRef.current = false;
+                      } else if (autoScanPendingLabel) {
+                        cancelAutoScan();
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text') || '';
+                      const trimmedPaste = pasted.trim();
+                      const hasUrl =
+                        /(https?:\/\/|www\.|[a-z0-9-]+\.(?:com|in|org|net|co|xyz|top|app|site|info|link|live|apk)\b)/i.test(
+                          trimmedPaste
+                        );
+                      if ((hasUrl || trimmedPaste.length >= 25) && !analyzingRef.current) {
+                        const target = e.currentTarget;
+                        const start = target.selectionStart ?? inputText.length;
+                        const end = target.selectionEnd ?? inputText.length;
+                        const nextText =
+                          inputText.slice(0, start) + pasted + inputText.slice(end);
+                        justPastedRef.current = true;
+                        scheduleAutoScan('Auto-scanning pasted content…', nextText);
+                      }
+                    }}
                     placeholder={t('scanner.placeholder')}
                     className="w-full min-h-[88px] sm:min-h-[112px] rounded-xl border border-[rgba(148,163,184,0.16)] bg-[#05080F] px-3.5 py-3 text-sm text-[#E8EEF7] placeholder:text-[#8A94A6]/75 focus:border-[#7DB2FF] focus:outline-none focus:ring-2 focus:ring-[#7DB2FF]/20 transition-colors resize-y"
                   />
                 </div>
+
+                {autoScanPendingLabel && !isAnalyzing && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="auto-scan-banner"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[rgba(125,178,255,0.4)] bg-[#111A2E] px-3.5 py-2 text-xs text-[#E8EEF7]"
+                  >
+                    <span className="inline-flex items-center gap-2 font-mono text-[11px] text-[#7DB2FF] min-w-0 truncate">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                      <span className="truncate">{autoScanPendingLabel}</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="auto-scan-cancel"
+                      onClick={cancelAutoScan}
+                      className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-[rgba(148,163,184,0.28)] bg-[#05080F] px-3 py-1 text-xs font-semibold text-[#E8EEF7] hover:border-[#7DB2FF] hover:text-[#7DB2FF] transition-colors shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
 
                 {/* Client-Side Zero-Leak Privacy Telemetry Bar */}
                 <div
@@ -1613,6 +1919,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             onNewCheck={handleNewCheck}
             onOpenVerifyLedger={onOpenVerifyLedger}
             onOpenRecovery={onOpenRecovery}
+            quickActionBar={renderVerdictQuickActionBar(activeResult)}
             forensicAppendix={
               <CaseFileForensicSections
                 entry={activeResult}

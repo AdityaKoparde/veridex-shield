@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -311,7 +311,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    testConnection();
+    void testConnection();
+  }, []);
+
+  useEffect(() => {
     refreshServerPublicAndStatus(null);
   }, [refreshServerPublicAndStatus]);
 
@@ -380,7 +383,8 @@ export default function App() {
 
     const scansQuery = query(
       collection(db, 'scans'),
-      where('ownerId', '==', firebaseUser.uid)
+      where('ownerId', '==', firebaseUser.uid),
+      limit(100)
     );
 
     const unsubScans = onSnapshot(
@@ -418,8 +422,8 @@ export default function App() {
     );
 
     const radarQuery = isGoogleAdmin
-      ? query(collection(db, 'scam_radar'))
-      : query(collection(db, 'scam_radar'), where('verified', '==', true));
+      ? query(collection(db, 'scam_radar'), limit(100))
+      : query(collection(db, 'scam_radar'), where('verified', '==', true), limit(100));
 
     const unsubRadar = onSnapshot(
       radarQuery,
@@ -444,7 +448,7 @@ export default function App() {
       }
     );
 
-    const devicesQuery = query(collection(db, 'users', firebaseUser.uid, 'devices'));
+    const devicesQuery = query(collection(db, 'users', firebaseUser.uid, 'devices'), limit(25));
     const unsubDevices = onSnapshot(
       devicesQuery,
       (snap) => {
