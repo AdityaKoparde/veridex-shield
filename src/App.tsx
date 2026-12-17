@@ -73,6 +73,8 @@ import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { DeleteAccountModal } from './components/DeleteAccountModal';
 import { ForensicFooter } from './components/ForensicFooter';
 import { VerifiableLedgerView } from './components/VerifiableLedgerView';
+import { RecoveryV2 } from './v2/RecoveryV2';
+import { getRecoveryLocalePack } from './v2/recoveryContent';
 import type { GovernanceTopicId } from './data/governanceContent';
 
 interface HelperChatMessage {
@@ -212,7 +214,9 @@ export default function App() {
       setVerifyLedgerId(normalizeLedgerId(options.ledgerId));
     }
     setActiveTab(tab);
-    trackPageView(tab);
+    if (tab !== 'recovery') {
+      trackPageView(tab);
+    }
     if (typeof window !== 'undefined') {
       if (tab === 'privacy') {
         if (!isPrivacyPath(window.location.pathname)) {
@@ -224,6 +228,11 @@ export default function App() {
         const targetPath = cleanId ? `/verify/${cleanId}` : '/verify';
         if (window.location.pathname !== targetPath) {
           window.history.pushState({ tab: 'verify', ledgerId: cleanId }, '', targetPath);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (tab === 'recovery') {
+        if (isPrivacyPath(window.location.pathname) || isVerifyRoutePath(window.location.pathname)) {
+          window.history.pushState({ tab }, '', '/');
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (isPrivacyPath(window.location.pathname) || isVerifyRoutePath(window.location.pathname)) {
@@ -842,6 +851,7 @@ export default function App() {
             onJumpToSocialShield={() => navigateTab('social')}
             onJumpToLinkKiller={() => navigateTab('matrix', { linkStep: 2 })}
             onOpenPanicMode={() => setPanicOpen(true)}
+            onOpenRecovery={() => navigateTab('recovery')}
             sampleOpen={sampleAuditOpen}
             onToggleSample={setSampleAuditOpen}
             sampleSectionRef={sampleSectionRef}
@@ -1009,6 +1019,10 @@ export default function App() {
             onBackToScanner={() => navigateTab('analyzer')}
           />
         )}
+
+        {activeTab === 'recovery' && (
+          <RecoveryV2 onBackToScanner={() => navigateTab('analyzer')} />
+        )}
       </main>
 
       <div className="pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-[env(safe-area-inset-bottom,0px)]">
@@ -1031,6 +1045,10 @@ export default function App() {
           setPanicOpen(false);
           navigateTab('matrix', { linkStep: 2 });
         }}
+        onOpenRecovery={() => {
+          setPanicOpen(false);
+          navigateTab('recovery');
+        }}
       />
 
       <DeleteAccountModal
@@ -1047,7 +1065,11 @@ export default function App() {
         uiLanguage={language}
         onChangeLanguage={setLanguage}
         enginesOnline={isOnline}
-        activeTab={activeTab === 'privacy' || activeTab === 'verify' ? 'analyzer' : activeTab}
+        activeTab={
+          activeTab === 'privacy' || activeTab === 'verify' || activeTab === 'recovery'
+            ? 'analyzer'
+            : activeTab
+        }
         latestScan={latestScanContext}
         onNavigateTab={(tab) => navigateTab(tab, tab === 'matrix' ? { linkStep: 2 } : undefined)}
       />
@@ -1061,6 +1083,7 @@ interface BenchPanicModeModalProps {
   language: SupportedLanguage;
   onChangeLanguage: (lang: SupportedLanguage) => void;
   onJumpToBankFreeze: () => void;
+  onOpenRecovery: () => void;
 }
 
 const BenchPanicModeModal: React.FC<BenchPanicModeModalProps> = ({
@@ -1069,8 +1092,10 @@ const BenchPanicModeModal: React.FC<BenchPanicModeModalProps> = ({
   language,
   onChangeLanguage,
   onJumpToBankFreeze,
+  onOpenRecovery,
 }) => {
   const { t } = useLanguage();
+  const recoveryPack = getRecoveryLocalePack(language);
   const [speaking, setSpeaking] = useState(false);
 
   useEffect(() => {
@@ -1184,6 +1209,27 @@ const BenchPanicModeModal: React.FC<BenchPanicModeModalProps> = ({
         {/* Calm Reassurance Notice */}
         <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 p-3.5 text-xs sm:text-sm text-amber-100 leading-relaxed">
           {script.calmNote}
+        </div>
+
+        {/* Recovery Playbook Entry ("I already lost money") */}
+        <div className="rounded-xl border border-[rgba(125,178,255,0.35)] bg-[#05080F] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#7DB2FF]">
+              {recoveryPack.pageBadge}
+            </div>
+            <p className="text-xs text-[#E8EEF7] leading-relaxed">
+              {recoveryPack.topBanner}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="panic-recovery-entry"
+            onClick={onOpenRecovery}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#7DB2FF] bg-[#111A2E] px-4 py-2.5 text-xs sm:text-sm font-bold text-[#E8EEF7] hover:bg-[#7DB2FF] hover:text-[#05080F] transition-colors shrink-0 whitespace-nowrap"
+          >
+            <span>{recoveryPack.entryLabel}</span>
+            <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+          </button>
         </div>
 
         {/* 3-Step Immediate Fraud Response Protocol (>= 48px Primary CTAs) */}

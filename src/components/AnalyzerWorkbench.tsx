@@ -149,6 +149,7 @@ interface AnalyzerWorkbenchProps {
   onJumpToSocialShield: () => void;
   onJumpToLinkKiller: () => void;
   onOpenPanicMode: () => void;
+  onOpenRecovery?: () => void;
   sampleOpen?: boolean;
   onToggleSample?: (next: boolean) => void;
   sampleSectionRef?: React.RefObject<HTMLElement | null>;
@@ -182,6 +183,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
   onJumpToSocialShield,
   onJumpToLinkKiller,
   onOpenPanicMode,
+  onOpenRecovery,
   sampleOpen,
   onToggleSample,
   sampleSectionRef,
@@ -1610,6 +1612,7 @@ export const AnalyzerWorkbench: React.FC<AnalyzerWorkbenchProps> = ({
             onDownloadPdf={handleDownloadActivePdf}
             onNewCheck={handleNewCheck}
             onOpenVerifyLedger={onOpenVerifyLedger}
+            onOpenRecovery={onOpenRecovery}
             forensicAppendix={
               <CaseFileForensicSections
                 entry={activeResult}

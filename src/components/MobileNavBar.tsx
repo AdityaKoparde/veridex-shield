@@ -21,6 +21,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import type { ThreatEngineStatusItem } from './AnalyzerWorkbench';
 import type { PrimaryTab } from './GlobalHeader';
 import { PWAInstallButton } from './PWAInstallButton';
+import { getRecoveryLocalePack } from '../v2/recoveryContent';
 
 const COMPACT_LANG_OPTIONS: Array<{ code: SupportedLanguage; label: string }> = [
   { code: 'en', label: 'EN' },
@@ -126,6 +127,7 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
   onOpenPanicMode,
 }) => {
   const { language, setLanguage, t } = useLanguage();
+  const recoveryPack = getRecoveryLocalePack(language);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const enginesList = threatEngines.length > 0 ? threatEngines : FALLBACK_ENGINES;
@@ -223,6 +225,20 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
                   <PWAInstallButton variant="header" alwaysShowLabel />
                 </span>
               </div>
+
+              {/* Recovery Playbook Entry ("I already lost money") */}
+              <button
+                type="button"
+                data-testid="mobile-menu-recovery-entry"
+                onClick={() => {
+                  setMenuOpen(false);
+                  navigateTab('recovery');
+                }}
+                className="w-full inline-flex items-center justify-between gap-2 rounded-[8px] border border-[rgba(125,178,255,0.38)] bg-[#111A2E] px-3.5 min-h-[44px] text-xs font-semibold text-[#E8EEF7] hover:border-[#7DB2FF] hover:text-[#7DB2FF] transition-colors shrink-0"
+              >
+                <span>{recoveryPack.entryLabel}</span>
+                <span className="font-mono text-[10px] text-[#7DB2FF]">10 STEPS →</span>
+              </button>
 
               {!isOnline && (
                 <div className="flex items-center gap-2 rounded-[8px] border border-[#FBBF24]/35 bg-[#05080F] px-3 py-2 text-xs text-[#FBBF24] shrink-0">

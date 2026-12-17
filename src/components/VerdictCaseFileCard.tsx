@@ -24,6 +24,7 @@ import {
   resolveCaseFilePresentation,
   selectTopPlainReasons,
 } from './verdictCaseFileModel';
+import { getRecoveryLocalePack } from '../v2/recoveryContent';
 
 interface VerdictCaseFileCardProps {
   entry: AnalyzedScanEntry;
@@ -47,6 +48,7 @@ interface VerdictCaseFileCardProps {
   onDownloadPdf: () => void;
   onNewCheck: () => void;
   onOpenVerifyLedger?: (ledgerId: string) => void;
+  onOpenRecovery?: () => void;
   forensicAppendix?: React.ReactNode;
 }
 
@@ -143,6 +145,7 @@ export const VerdictCaseFileCard: React.FC<VerdictCaseFileCardProps> = ({
   onDownloadPdf,
   onNewCheck,
   onOpenVerifyLedger,
+  onOpenRecovery,
   forensicAppendix,
 }) => {
   const presentation = resolveCaseFilePresentation(
@@ -151,6 +154,10 @@ export const VerdictCaseFileCard: React.FC<VerdictCaseFileCardProps> = ({
     localizedVerdictLabel,
     language
   );
+  const recoveryPack = getRecoveryLocalePack(language);
+  const showRecoveryEntry =
+    Boolean(onOpenRecovery) &&
+    (presentation.statusKey === 'fraudulent' || presentation.statusKey === 'critical');
   const topReasons = selectTopPlainReasons(entry.reasons, 4);
   const verifyPath = entry.verifyUrl || `/verify/${entry.ledgerId}`;
   const liveFeeds = entry.threatFeedMatches?.filter((m) => m.isLiveGlobalFeed) ?? [];
@@ -374,6 +381,16 @@ export const VerdictCaseFileCard: React.FC<VerdictCaseFileCardProps> = ({
               <span>{reportCybercrimeLabel}</span>
               <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </a>
+            {showRecoveryEntry && onOpenRecovery && (
+              <button
+                type="button"
+                data-testid="casefile-recovery-entry"
+                onClick={onOpenRecovery}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-sm border border-[#1D5FBF] bg-[#1D5FBF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174E9E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D5FBF] transition-colors whitespace-nowrap"
+              >
+                <span>{recoveryPack.entryLabel}</span>
+              </button>
+            )}
           </div>
         </div>
       )}

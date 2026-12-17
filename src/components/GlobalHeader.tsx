@@ -12,6 +12,7 @@ import { type SupportedLanguage } from '../data/veridexData';
 import { useLanguage } from '../contexts/LanguageContext';
 import type { ThreatEngineStatusItem } from './AnalyzerWorkbench';
 import { PWAInstallButton } from './PWAInstallButton';
+import { getRecoveryLocalePack } from '../v2/recoveryContent';
 
 export type PrimaryTab =
   | 'analyzer'
@@ -19,6 +20,7 @@ export type PrimaryTab =
   | 'matrix'
   | 'pipeline3d'
   | 'history'
+  | 'recovery'
   | 'profile'
   | 'privacy'
   | 'verify';
@@ -138,47 +140,50 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
   const totalEnginesCount = enginesList.length;
   const activeLiveCount = enginesList.filter((e) => e.configured).length;
 
+  const recoveryPack = getRecoveryLocalePack(language);
+
   const navItems = [
     ['analyzer', t('nav.scanner')],
     ['social', t('nav.social')],
     ['matrix', t('nav.matrix')],
     ['pipeline3d', t('nav.pipeline3d')],
     ['history', t('nav.history')],
+    ['recovery', recoveryPack.entryLabel],
   ] as const;
 
   return (
     <header className="no-print sticky top-0 z-40 border-b border-[rgba(148,163,184,0.16)] bg-[#05080F]/95 backdrop-blur-md">
-      <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-1.5 lg:gap-4 px-2 sm:px-3 lg:px-6">
-        {/* Left Zone: Geometric Emblem + Wordmark + v0.2 + 5 Primary Tabs (>= 768px) */}
-        <div className="flex items-center gap-1 lg:gap-3.5 min-w-0">
+      <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-2 px-2 sm:px-3 lg:px-5">
+        {/* Left Zone: Geometric Emblem + Wordmark + v0.2 + Primary Tabs (>= 768px) */}
+        <div className="flex items-center gap-1 lg:gap-2.5 min-w-0 flex-1 overflow-hidden">
           <button
             type="button"
             title={t('brand.titleTip')}
             aria-current={activeTab === 'profile' ? 'page' : undefined}
             onClick={() => navigateTab('profile')}
-            className={`flex items-center gap-1 lg:gap-2 text-[#E8EEF7] font-semibold text-[13px] md:text-[12px] lg:text-[15px] tracking-tight whitespace-nowrap shrink-0 min-h-[44px] md:min-h-0 rounded-[8px] px-1 lg:px-1.5 py-1 -ml-1 lg:-ml-1.5 transition-colors duration-150 ${
+            className={`flex items-center gap-1 lg:gap-1.5 text-[#E8EEF7] font-semibold text-[13px] md:text-[12px] lg:text-[14px] tracking-tight whitespace-nowrap shrink-0 min-h-[44px] md:min-h-0 rounded-[8px] px-1 lg:px-1.5 py-1 -ml-1 transition-colors duration-150 ${
               activeTab === 'profile'
                 ? 'bg-[#111A2E] ring-1 ring-[#7DB2FF]/45'
                 : 'hover:bg-[#0B1120]'
             }`}
           >
-            <span className="w-7 h-7 md:w-6 md:h-6 lg:w-8 lg:h-8 rounded-[8px] bg-[#0B1120] border border-[rgba(148,163,184,0.16)] flex items-center justify-center shrink-0">
+            <span className="w-7 h-7 md:w-6 md:h-6 lg:w-7 lg:h-7 rounded-[8px] bg-[#0B1120] border border-[rgba(148,163,184,0.16)] flex items-center justify-center shrink-0">
               <VeridexGeometricEmblem />
             </span>
             <span>{t('brand.name')}</span>
-            <span className="rounded-[4px] border border-[rgba(148,163,184,0.16)] bg-[#0B1120] px-1 lg:px-1.5 py-0.5 font-mono text-[9px] lg:text-[10px] font-medium text-[#8A94A6] leading-none">
+            <span className="hidden 2xl:inline-flex rounded-[4px] border border-[rgba(148,163,184,0.16)] bg-[#0B1120] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#8A94A6] leading-none">
               v0.2
             </span>
           </button>
 
           <span
             aria-hidden="true"
-            className="hidden lg:block h-5 w-px bg-[rgba(148,163,184,0.16)] shrink-0"
+            className="hidden xl:block h-5 w-px bg-[rgba(148,163,184,0.16)] shrink-0"
           />
 
           <nav
             aria-label="Primary Modules"
-            className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0"
+            className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0 overflow-x-auto no-scrollbar"
           >
             {navItems.map(([tabId, label]) => {
               const isActive = activeTab === tabId;
@@ -186,9 +191,10 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
                 <button
                   key={tabId}
                   type="button"
+                  data-testid={tabId === 'recovery' ? 'menu-recovery-entry' : undefined}
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => navigateTab(tabId)}
-                  className={`relative px-1.5 lg:px-2.5 xl:px-3 py-1.5 rounded-[8px] text-[10.5px] lg:text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                  className={`relative px-1.5 lg:px-2 py-1.5 rounded-[8px] text-[10.5px] lg:text-[11.5px] font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'bg-[#111A2E] text-[#E8EEF7] border border-[rgba(125,178,255,0.35)]'
                       : 'text-[#8A94A6] hover:bg-[#0B1120] hover:text-[#E8EEF7] border border-transparent'
